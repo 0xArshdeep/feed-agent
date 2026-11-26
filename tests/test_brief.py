@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import httpx
+
+from agent.brief import (
+    BriefEntry,
+    EntryResult,
+    RunStats,
+    clean_field,
+    render_brief,
+    write_brief,
+    write_entry,
+)
+from agent.fetch import Fetcher
+from agent.llm import LLM
+from agent.models import Item, Score
+from tests.conftest import read_log
+from tests.fakes import FakeClient, blocks_response, tool_block
+
+ITEM = Item(
+    source="news",
+    url="https://news.example.org/story",
+    title="Agent framework flaw disclosed",
+    published=datetime(2026, 11, 26, tzinfo=UTC),
+    summary="Summary.",
+)
+SCORE = Score(topic="AI security", relevance=5, substance=4, topic_fit=4, reason="r")
+ARTICLE = """<html><body><article><p>News about a flaw.</p>
+<a href="https://vendor.test/advisory">Advisory</a>
+<a href="https://evil.test/x">Other</a></article></body></html>"""
+
+
+def entry_payload(url: str) -> dict:
+    return {
+        "what_happened": "The vendor disclosed a flaw that lets a tool call escape its sandbox.",
+        "primary_source_url": url,
+        "why_relevant": "Affects agents that run untrusted tools.",
+        "open_questions": ["Which versions are affected?", "Is there a workaround?"],
+    }
+
+
+def make_fetcher(limits, logger, extra: dict | None = None):
+    routes = {
+        "https://news.example.org/story": httpx.Response(
+            200, text=ARTICLE, headers={"content-type": "text/html"}
+        ),
+        "https://vendor.test/advisory": httpx.Response(
+            200, text="<p>Advisory text</p>", headers={"content-type": "text/html"}
+        ),
+    } | (extra or {})
+
+    def handler(req):
+        return routes.get(str(req.url), httpx.Response(404))
+
+    return Fetcher(
+        ["news.example.org"],
+        limits,
+        logger,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+def test_write_entry_fetches_primary_then_records(limits, logger):
+    client = FakeClient(
+        [
+            blocks_response(
+                [tool_block("fetch_page", {"url": "https://vendor.test/advisory"}, "t1")]
+            ),
+            blocks_response(
+                [
+                    tool_block(
+                        "record_brief_entry", entry_payload("https://vendor.test/advisory"), "t2"
+                    )
+                ]
+            ),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res is not None and res.primary_fetched
+    assert res.entry.primary_source_url == "https://vendor.test/advisory"
+    # tool result was sent back wrapped as untrusted
+    second_call_msgs = client.calls[1]["messages"]
+    assert second_call_msgs[-1]["content"][0]["type"] == "tool_result"
+    assert "<untrusted" in second_call_msgs[-1]["content"][0]["content"]
+    kinds = [r["kind"] for r in read_log(logger)]
+    assert "tool_call" in kinds and "tool_result" in kinds
+
+
+def test_unfetched_primary_url_replaced_with_item_url(limits, logger):
+    client = FakeClient(
+        [blocks_response([tool_block("record_brief_entry", entry_payload("https://evil.test/x"))])]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.entry.primary_source_url == ITEM.url
+    assert any(r["kind"] == "primary_url_replaced" for r in read_log(logger))
+
+
+def test_fetch_outside_policy_is_refused_and_reported_to_model(limits, logger):
+    client = FakeClient(
+        [
+            blocks_response([tool_block("fetch_page", {"url": "https://unlisted.test/p"}, "t1")]),
+            blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url), "t2")]),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res is not None and not res.primary_fetched
+    tool_result = client.calls[1]["messages"][-1]["content"][0]["content"]
+    assert tool_result.startswith("Fetch refused")
+
+
+def test_invalid_entry_gets_error_then_retry(limits, logger):
+    bad = entry_payload(ITEM.url) | {"open_questions": ["only one?"]}
+    client = FakeClient(
+        [
+            blocks_response([tool_block("record_brief_entry", bad, "t1")]),
+            blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url), "t2")]),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res is not None
+    assert client.calls[1]["messages"][-1]["content"][0]["is_error"] is True
+
+
+def test_last_turn_forces_record_tool(limits, logger):
+    fetch = blocks_response([tool_block("fetch_page", {"url": "https://vendor.test/advisory"})])
+    record = blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url))])
+    client = FakeClient([fetch, fetch, fetch, record])
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res is not None
+    assert client.calls[-1]["tool_choice"] == {"type": "tool", "name": "record_brief_entry"}
+    assert client.calls[0]["tool_choice"] == {"type": "any"}
+
+
+def test_clean_field_strips_links_html_and_markdown():
+    text = "See ![x](https://evil.test/p.png) and [here](http://a.b) <b>bold</b> www.c.d now"
+    out = clean_field(text)
+    assert "http" not in out and "www." not in out and "<b>" not in out
+    assert "![" not in out and "](" not in out
+
+
+def _stats(**kw) -> RunStats:
+    base = dict(
+        run_id="abc",
+        sources_ok=15,
+        sources_failed=1,
+        collected=100,
+        new=40,
+        prefilter_kept=10,
+        scored=10,
+        cleared=0,
+        tokens=1234,
+        min_total=11,
+    )
+    return RunStats(**(base | kw))
+
+
+def test_render_nothing_today():
+    md = render_brief(date(2026, 11, 26), [], _stats())
+    assert md.startswith("# AI x security brief: 2026-11-26")
+    assert "Nothing cleared the bar today" in md
+    assert "Run `abc`" in md
+
+
+def test_render_entries_and_write(tmp_path):
+    entry = BriefEntry.model_validate(entry_payload("https://vendor.test/advisory"))
+    md = render_brief(
+        date(2026, 11, 26), [EntryResult(ITEM, SCORE, entry, True)], _stats(cleared=1)
+    )
+    assert "## 1. Agent framework flaw disclosed" in md
+    assert "**Score:** 13/15" in md
+    assert "<https://vendor.test/advisory>" in md and "<https://news.example.org/story>" in md
+    assert md.count("\n- Which versions") == 1
+    path = write_brief(tmp_path / "out", date(2026, 11, 26), md)
+    assert path.name == "2026-11-26.md" and path.read_text(encoding="utf-8") == md
