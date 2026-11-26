@@ -1,0 +1,42 @@
+[project]
+name = "feed-agent"
+version = "0.1.0"
+description = "Scouts public AI security sources and writes a short daily reading brief."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic>=2.14.0",
+    "feedparser>=6.0.14",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
+    "selectolax>=1.0.2",
+]
+
+[project.scripts]
+agent = "agent.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
