@@ -1,0 +1,194 @@
+"""Entry point: one run of the pipeline.
+
+collect -> dedupe -> prefilter -> score -> read primary sources -> brief -> write file
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
+from agent.config import REPO_ROOT, Settings, load_settings
+from agent.fetch import USER_AGENT, FetchDenied, Fetcher
+from agent.llm import LLM, TokenBudgetExceeded
+from agent.log import RunLogger
+from agent.memory import Memory
+from agent.models import Item
+from agent.prefilter import prefilter
+from agent.scoring import load_prompt_inputs, score_items
+from agent.sources import SourceConfig, allowed_hosts, collect_source, load_sources
+
+
+def run(
+    settings: Settings,
+    sources: list[SourceConfig],
+    client: Any,
+    *,
+    root: Path = REPO_ROOT,
+    http_client: httpx.Client | None = None,
+    now: datetime | None = None,
+    rubric: str | None = None,
+    topics: str | None = None,
+) -> Path:
+    now = now or datetime.now(UTC)
+    limits = settings.limits
+    logger = RunLogger(root / settings.paths.logs_dir)
+    logger.event(
+        "run_start",
+        sources=len(sources),
+        models=settings.models.model_dump(),
+        limits=limits.model_dump(),
+    )
+    http = http_client or httpx.Client(
+        timeout=limits.request_timeout_seconds, headers={"User-Agent": USER_AGENT}
+    )
+    fetcher = Fetcher(allowed_hosts(sources), limits, logger, client=http)
+    memory = Memory(root / settings.paths.data_dir / "memory.db")
+    llm = LLM(client, logger, limits.max_tokens)
+    if rubric is None or topics is None:
+        rubric, topics = load_prompt_inputs()
+    since = now - timedelta(hours=settings.collect.lookback_hours)
+
+    try:
+        # 1. Collect
+        collected: list[Item] = []
+        sources_ok = sources_failed = 0
+        for src in sources:
+            try:
+                items = collect_source(src, fetcher, since)
+            except (FetchDenied, httpx.HTTPError, ValueError, RuntimeError) as exc:
+                sources_failed += 1
+                logger.event("source_failed", source=src.id, error=str(exc))
+                continue
+            sources_ok += 1
+            if src.kind == "html" and not memory.has_source(src.id):
+                memory.mark_seen(items, logger.run_id)
+                logger.event("source_seeded", source=src.id, items=len(items))
+                items = []
+            logger.event("source_collected", source=src.id, items=len(items))
+            collected.extend(items)
+        if len(collected) > limits.max_items_collected:
+            logger.event(
+                "cap_reached",
+                cap="max_items_collected",
+                dropped=len(collected) - limits.max_items_collected,
+            )
+            collected = collected[: limits.max_items_collected]
+
+        # 2. Dedupe
+        new = memory.filter_new(collected)
+        logger.event("dedupe", collected=len(collected), new=len(new))
+
+        # 3. Prefilter
+        to_prefilter = new[: limits.max_items_prefiltered]
+        if len(new) > len(to_prefilter):
+            logger.event(
+                "cap_reached",
+                cap="max_items_prefiltered",
+                dropped=len(new) - len(to_prefilter),
+            )
+        kept: list[Item] = []
+        scored: list = []
+        entries: list[EntryResult] = []
+        cleared: list = []
+        try:
+            decisions = prefilter(to_prefilter, llm, settings.models.prefilter, logger)
+            for it in to_prefilter:
+                keep = decisions.get(it.id, False)
+                memory.record_decision(it, logger.run_id, "prefilter", "keep" if keep else "drop")
+                if keep:
+                    kept.append(it)
+
+            # 4. Score
+            scored = score_items(
+                kept,
+                llm,
+                settings.models.scoring,
+                logger,
+                limits.max_items_scored,
+                rubric,
+                topics,
+            )
+            for it, sc in scored:
+                memory.record_score(it, logger.run_id, settings.models.scoring, sc)
+                logger.event(
+                    "score",
+                    item_id=it.id,
+                    source=it.source,
+                    url=it.url,
+                    title=it.title,
+                    topic=sc.topic,
+                    relevance=sc.relevance,
+                    substance=sc.substance,
+                    topic_fit=sc.topic_fit,
+                    total=sc.total,
+                    reason=sc.reason,
+                )
+
+            # 5-6. Primary sources and brief entries for the top items
+            cleared = sorted(
+                (p for p in scored if p[1].total >= settings.brief.min_total_score),
+                key=lambda p: p[1].total,
+                reverse=True,
+            )[: settings.brief.max_items]
+            for it, sc in cleared:
+                result = write_entry(it, sc, fetcher, llm, settings.models.brief, logger)
+                decision = "brief" if result else "brief_failed"
+                memory.record_decision(it, logger.run_id, "brief", decision)
+                if result:
+                    entries.append(result)
+        except TokenBudgetExceeded as exc:
+            logger.event("run_truncated", reason=str(exc))
+
+        # 7. Write
+        stats = RunStats(
+            run_id=logger.run_id,
+            sources_ok=sources_ok,
+            sources_failed=sources_failed,
+            collected=len(collected),
+            new=len(new),
+            prefilter_kept=len(kept),
+            scored=len(scored),
+            cleared=len(cleared),
+            tokens=llm.tokens_used,
+            min_total=settings.brief.min_total_score,
+        )
+        day = now.date()
+        path = write_brief(root / settings.paths.out_dir, day, render_brief(day, entries, stats))
+        memory.mark_seen(new, logger.run_id)
+        logger.event(
+            "run_end",
+            out=str(path),
+            brief_items=len(entries),
+            model_calls=llm.calls,
+            tokens=llm.tokens_used,
+            fetches=fetcher.fetch_count,
+            primary_fetches=fetcher.primary_fetch_count,
+            **{k: v for k, v in vars(stats).items() if k not in ("run_id", "tokens")},
+        )
+        return path
+    finally:
+        memory.close()
+        if http_client is None:
+            http.close()
+
+
+def main() -> int:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        print("ANTHROPIC_API_KEY is not set in the environment.", file=sys.stderr)
+        return 2
+    import anthropic
+
+    path = run(load_settings(), load_sources(), anthropic.Anthropic())
+    print(f"Brief written to {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

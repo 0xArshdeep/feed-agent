@@ -70,6 +70,13 @@ class Memory:
         ).fetchone()
         return row is not None
 
+    def has_source(self, source_id: str) -> bool:
+        """True once any item from this source has been recorded."""
+        row = self.conn.execute(
+            "SELECT 1 FROM items WHERE source = ? LIMIT 1", (source_id,)
+        ).fetchone()
+        return row is not None
+
     def filter_new(self, items: Iterable[Item]) -> list[Item]:
         """Drop items seen in earlier runs and duplicates within this batch,
         matching by normalized URL or normalized-title hash. Keeps first occurrence."""
