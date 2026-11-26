@@ -21,3 +21,19 @@ uv sync
 pre-commit install
 uv run pytest
 ```
+
+## Run
+
+```sh
+export ANTHROPIC_API_KEY=...   # from your environment; never commit it
+uv run agent
+```
+
+Each run writes `out/YYYY-MM-DD.md` (up to 5 items scoring 11+ of 15, or a "nothing
+today" note) and appends every model call, tool call, fetched URL and score to
+`logs/YYYY-MM-DD.jsonl`. Memory of seen items lives in `data/memory.db`. All three
+directories are gitignored.
+
+Sources are in `config/sources.yaml`; check them after any edit with
+`uv run python scripts/check_sources.py`. Optional personal topic notes go in
+`config/topics.local.md` (gitignored).
