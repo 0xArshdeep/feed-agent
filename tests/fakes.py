@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 
+def tool_block(name: str, payload: Any, block_id: str = "toolu_1"):
+    return SimpleNamespace(type="tool_use", id=block_id, name=name, input=payload)
+
+
 def tool_response(name: str, payload: Any, in_tok: int = 100, out_tok: int = 20):
+    return blocks_response([tool_block(name, payload)], in_tok, out_tok)
+
+
+def blocks_response(blocks: list, in_tok: int = 100, out_tok: int = 20):
     return SimpleNamespace(
-        content=[SimpleNamespace(type="tool_use", name=name, input=payload)],
+        content=blocks,
         usage=SimpleNamespace(input_tokens=in_tok, output_tokens=out_tok),
         stop_reason="tool_use",
     )
@@ -33,7 +42,8 @@ class FakeClient:
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **kwargs):
-        self.calls.append(kwargs)
+        # Snapshot: the caller keeps appending to the same messages list.
+        self.calls.append(copy.deepcopy(kwargs))
         if self._responder is not None:
             return self._responder(kwargs)
         return self._responses.pop(0)

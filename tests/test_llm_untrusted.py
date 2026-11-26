@@ -27,7 +27,7 @@ def test_call_tool_returns_input_and_logs(logger):
     assert client.calls[0]["tool_choice"] == {"type": "tool", "name": "t"}
     rec = read_log(logger)[-1]
     assert rec["kind"] == "model_call" and rec["input_tokens"] == 7 and rec["item_id"] == "x"
-    assert rec["output"] == {"ok": True}
+    assert rec["tool_calls"] == [{"name": "t", "input": {"ok": True}}]
 
 
 def test_missing_tool_call_raises(logger):
