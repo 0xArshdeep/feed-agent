@@ -231,3 +231,11 @@ def test_collect_source_filters_keywords_and_registers_one_hop(limits, logger):
     assert fetcher.get("https://x.test/a").depth == 1
     with pytest.raises(Exception, match="not allowlisted"):
         fetcher.get("https://y.test/b")
+
+
+def test_parse_kev_includes_whole_start_day_even_with_microseconds():
+    body = json.dumps(
+        {"vulnerabilities": [{"cveID": "CVE-2026-9", "dateAdded": "2026-11-25"}]}
+    ).encode()
+    since = datetime(2026, 11, 25, 8, 28, 12, 674429, tzinfo=UTC)
+    assert len(parse_kev(body, "kev", since)) == 1

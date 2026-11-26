@@ -27,7 +27,11 @@ def parse_kev(body: bytes, source_id: str, since: datetime) -> list[Item]:
     for v in json.loads(body).get("vulnerabilities", []):
         added = _ts(v.get("dateAdded"))
         cve = v.get("cveID", "")
-        if not cve or added is None or added < since.replace(hour=0, minute=0, second=0):
+        if (
+            not cve
+            or added is None
+            or added < since.replace(hour=0, minute=0, second=0, microsecond=0)
+        ):
             continue
         title = clean_ws(
             f"{cve}: {v.get('vendorProject', '')} {v.get('product', '')} - "
