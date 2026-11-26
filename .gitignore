@@ -1,0 +1,37 @@
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+config/*.local.*
+
+# Agent outputs, logs, memory, labels
+out/
+logs/
+data/
+evals/labeled/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Scanner reports
+gitleaks-report*
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# Editors and OS
+.idea/
+.vscode/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
