@@ -3,9 +3,10 @@
 For each entry: GET it (following redirects manually), then record the status, final
 URL, content type, item count and newest item date. An entry passes when it returns
 200, does not redirect to a different host, parses with at least one item, and (where
-items carry dates) has an item from the last 30 days.
+items carry dates) has an item from the last 180 days. Sources whose newest item is
+older than 30 days pass with a warning: low-volume blogs are kept, dead ones dropped.
 
-Usage: uv run python scripts/check_sources.py [path/to/candidates.yaml]
+Usage: uv run python scripts/check_sources.py [path/to/sources.yaml]
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ from agent.config import REPO_ROOT, load_settings
 from agent.fetch import USER_AGENT
 from agent.log import RunLogger
 
-STALE_AFTER = timedelta(days=30)
+WARN_AFTER = timedelta(days=30)
+FAIL_AFTER = timedelta(days=180)
 MAX_REDIRECTS = 5
 
 
@@ -42,6 +44,7 @@ class Check:
     newest: datetime | None = None
     link_prefix: str = "/"
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -106,6 +109,10 @@ def _parse(check: Check, resp: httpx.Response, client: httpx.Client, log: RunLog
         check.newest = max(
             (d for a in advisories if (d := _from_ts(a.get("published_at")))), default=None
         )
+    elif check.kind == "json_hn_algolia":
+        hits = resp.json().get("hits", [])
+        check.items = len(hits)
+        check.newest = max((d for h in hits if (d := _from_ts(h.get("created_at")))), default=None)
     elif check.kind == "json_hn":
         ids = resp.json()
         check.items = len(ids)
@@ -138,7 +145,8 @@ def run(candidates_path: Path) -> list[Check]:
     settings = load_settings()
     log = RunLogger(REPO_ROOT / settings.paths.logs_dir)
     log.event("source_check_start", candidates=str(candidates_path))
-    entries = yaml.safe_load(candidates_path.read_text(encoding="utf-8"))["candidates"]
+    doc = yaml.safe_load(candidates_path.read_text(encoding="utf-8"))
+    entries = doc.get("sources") or doc.get("candidates") or []
     now = datetime.now(UTC)
     results: list[Check] = []
     with httpx.Client(
@@ -168,8 +176,10 @@ def run(candidates_path: Path) -> list[Check]:
                         check.problems.append(f"parse error: {type(exc).__name__}")
                     if check.items == 0 and not check.problems:
                         check.problems.append("no items")
-                    if check.newest and now - check.newest > STALE_AFTER:
-                        check.problems.append("stale: newest item older than 30 days")
+                    if check.newest and now - check.newest > FAIL_AFTER:
+                        check.problems.append("stale: newest item older than 180 days")
+                    elif check.newest and now - check.newest > WARN_AFTER:
+                        check.warnings.append("low volume: newest item older than 30 days")
             log.event(
                 "source_check",
                 id=check.id,
@@ -181,21 +191,23 @@ def run(candidates_path: Path) -> list[Check]:
                 newest=check.newest.isoformat() if check.newest else None,
                 passed=check.passed,
                 problems=check.problems,
+                warnings=check.warnings,
             )
             results.append(check)
     return results
 
 
 def main() -> int:
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "scripts/source_candidates.yaml"
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "config/sources.yaml"
     results = run(path)
-    print("| id | result | status | final URL | content type | items | newest | problems |")
+    print("| id | result | status | final URL | content type | items | newest | notes |")
     print("|---|---|---|---|---|---|---|---|")
     for c in results:
         newest = c.newest.strftime("%Y-%m-%d") if c.newest else "n/a"
-        result = "PASS" if c.passed else "FAIL"
+        result = ("PASS (warn)" if c.warnings else "PASS") if c.passed else "FAIL"
+        notes = "; ".join(c.problems + c.warnings) or "-"
         cells = [c.id, result, c.status or "-", c.final_url or "-", c.content_type or "-"]
-        cells += [c.items, newest, "; ".join(c.problems) or "-"]
+        cells += [c.items, newest, notes]
         print("| " + " | ".join(str(x) for x in cells) + " |")
     return 0 if all(c.passed for c in results) else 1
 
