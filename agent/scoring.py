@@ -1,0 +1,99 @@
+"""Score items against config/rubric.md with structured output from the larger model."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from agent.config import REPO_ROOT
+from agent.llm import LLM, ModelOutputError
+from agent.log import RunLogger
+from agent.models import Item, Score
+from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
+
+TOOL_NAME = "record_score"
+RUBRIC_PATH = REPO_ROOT / "config" / "rubric.md"
+TOPICS_PATH = REPO_ROOT / "config" / "topics.local.md"
+SUMMARY_CHARS = 2000
+
+
+def load_prompt_inputs(
+    rubric_path: Path = RUBRIC_PATH, topics_path: Path = TOPICS_PATH
+) -> tuple[str, str]:
+    """Return (rubric, topic notes). Topic notes are optional and local-only."""
+    rubric = rubric_path.read_text(encoding="utf-8")
+    topics = topics_path.read_text(encoding="utf-8") if topics_path.exists() else ""
+    return rubric, topics
+
+
+def build_system(rubric: str, topics: str) -> str:
+    topic_block = topics.strip() or "(No topic notes provided. Score topic_fit as 3 by default.)"
+    return (
+        "You score one item for a reader's daily reading brief.\n\n"
+        f"<rubric>\n{rubric.strip()}\n</rubric>\n\n"
+        f"<topic_notes>\n{topic_block}\n</topic_notes>\n\n"
+        f"{UNTRUSTED_NOTICE}\n\n"
+        f"Answer only through the {TOOL_NAME} tool."
+    )
+
+
+def parse_score(raw: object) -> Score:
+    try:
+        return Score.model_validate(raw)
+    except ValidationError as exc:
+        fields = sorted({".".join(str(p) for p in e["loc"]) or "(root)" for e in exc.errors()})
+        raise ModelOutputError(f"invalid score output; bad fields: {', '.join(fields)}") from exc
+
+
+def _render(item: Item) -> str:
+    published = item.published.isoformat() if item.published else "unknown"
+    return "Item to score:\n\n" + wrap_untrusted(
+        f"item {item.id}",
+        f"source: {item.source}\nurl: {item.url}\npublished: {published}\n"
+        f"title: {item.title}\nsummary: {item.summary[:SUMMARY_CHARS]}",
+        max_chars=SUMMARY_CHARS + 1000,
+    )
+
+
+def score_item(item: Item, llm: LLM, model: str, system: str, logger: RunLogger) -> Score | None:
+    """Score one item. Returns None if the output fails validation twice."""
+    for attempt in (1, 2):
+        try:
+            raw = llm.call_tool(
+                purpose="score",
+                model=model,
+                system=system,
+                content=_render(item),
+                tool_name=TOOL_NAME,
+                tool_description="Record the rubric scores for this item.",
+                input_schema=Score.model_json_schema(),
+                max_tokens=400,
+                meta={"item_id": item.id, "attempt": attempt},
+            )
+            return parse_score(raw)
+        except ModelOutputError as exc:
+            logger.event("score_invalid", item_id=item.id, attempt=attempt, error=str(exc))
+    return None
+
+
+def score_items(
+    items: Sequence[Item],
+    llm: LLM,
+    model: str,
+    logger: RunLogger,
+    max_items: int,
+    rubric: str,
+    topics: str,
+) -> list[tuple[Item, Score]]:
+    """Score items one per call, so one item's content cannot affect another's score."""
+    system = build_system(rubric, topics)
+    if len(items) > max_items:
+        logger.event("cap_reached", cap="max_items_scored", dropped=len(items) - max_items)
+    scored: list[tuple[Item, Score]] = []
+    for item in items[:max_items]:
+        score = score_item(item, llm, model, system, logger)
+        if score is not None:
+            scored.append((item, score))
+    return scored
