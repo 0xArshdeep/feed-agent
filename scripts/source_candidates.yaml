@@ -1,0 +1,59 @@
+# Candidate sources, checked by scripts/check_sources.py before anything goes into
+# config/sources.yaml. Kinds: feed (RSS/Atom), json_kev, json_ghsa, json_hn, html.
+
+candidates:
+  - id: anthropic_news
+    kind: html
+    url: https://www.anthropic.com/news
+    link_prefix: /news/
+  - id: openai_news
+    kind: feed
+    url: https://openai.com/news/rss.xml
+  - id: google_project_zero
+    kind: feed
+    url: https://projectzero.google/feed.xml
+  - id: google_security_blog
+    kind: feed
+    url: https://blog.google/security/rss/
+  - id: msrc_blog
+    kind: html
+    url: https://www.microsoft.com/en-us/msrc/blog
+    link_prefix: /en-us/msrc/blog/20
+  - id: github_security_lab
+    kind: feed
+    url: https://github.blog/tag/github-security-lab/feed/
+  - id: trail_of_bits
+    kind: feed
+    url: https://blog.trailofbits.com/index.xml
+  - id: wiz_research
+    kind: feed
+    url: https://www.wiz.io/feed/rss.xml
+  - id: invariant_labs
+    kind: html
+    url: https://invariantlabs.ai/blog
+    link_prefix: /blog/
+  - id: simon_willison_prompt_injection
+    kind: feed
+    url: https://simonwillison.net/tags/prompt-injection.atom
+  - id: embrace_the_red
+    kind: feed
+    url: https://embracethered.com/blog/index.xml
+  - id: github_advisories
+    kind: json_ghsa
+    url: https://api.github.com/advisories?type=reviewed&per_page=100
+  - id: cisa_kev
+    kind: json_kev
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+  - id: arxiv_cs_cr
+    kind: feed
+    url: >-
+      https://export.arxiv.org/api/query?search_query=cat:cs.CR+AND+(abs:agent+OR+abs:LLM+OR+abs:%22prompt+injection%22+OR+abs:%22tool+use%22)&sortBy=submittedDate&sortOrder=descending&max_results=50
+  - id: the_hacker_news
+    kind: feed
+    url: https://feeds.feedburner.com/TheHackersNews
+  - id: bleepingcomputer
+    kind: feed
+    url: https://www.bleepingcomputer.com/feed/
+  - id: hacker_news_top
+    kind: json_hn
+    url: https://hacker-news.firebaseio.com/v0/topstories.json
