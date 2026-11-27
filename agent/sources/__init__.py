@@ -32,6 +32,22 @@ class SourceConfig(BaseModel):
     link_prefix: str | None = None
 
 
+_HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+MAX_PRIMARY_HOSTS = 10
+
+
+def load_primary_hosts(path: Path = DEFAULT_SOURCES) -> list[str]:
+    """Trusted first-party docs/advisory hosts (bare hostnames, no scheme or path)."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    hosts = [str(h).strip().lower() for h in doc.get("primary_hosts") or []]
+    bad = [h for h in hosts if not _HOST.match(h)]
+    if bad:
+        raise ValueError(f"primary_hosts must be bare hostnames: {bad}")
+    if len(hosts) > MAX_PRIMARY_HOSTS:
+        raise ValueError(f"primary_hosts is capped at {MAX_PRIMARY_HOSTS} entries")
+    return hosts
+
+
 def load_sources(path: Path = DEFAULT_SOURCES) -> list[SourceConfig]:
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     sources = [SourceConfig.model_validate(s) for s in doc["sources"]]

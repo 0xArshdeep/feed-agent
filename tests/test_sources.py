@@ -239,3 +239,33 @@ def test_parse_kev_includes_whole_start_day_even_with_microseconds():
     ).encode()
     since = datetime(2026, 11, 25, 8, 28, 12, 674429, tzinfo=UTC)
     assert len(parse_kev(body, "kev", since)) == 1
+
+
+def test_load_primary_hosts_from_repo():
+    from agent.sources import load_primary_hosts
+
+    hosts = load_primary_hosts(DEFAULT_SOURCES)
+    assert 1 <= len(hosts) <= 10
+    assert "github.com" not in hosts  # user-generated content is not a trusted primary host
+
+
+@pytest.mark.parametrize(
+    "bad", ["https://docs.example.org", "docs.example.org/path", "localhost", "1.2.3.4"]
+)
+def test_load_primary_hosts_rejects_non_hostnames(tmp_path, bad):
+    from agent.sources import load_primary_hosts
+
+    path = tmp_path / "s.yaml"
+    path.write_text(f"sources: []\nprimary_hosts: ['{bad}']\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_primary_hosts(path)
+
+
+def test_load_primary_hosts_capped(tmp_path):
+    from agent.sources import load_primary_hosts
+
+    hosts = "\n".join(f"  - h{i}.example.org" for i in range(11))
+    path = tmp_path / "s.yaml"
+    path.write_text(f"sources: []\nprimary_hosts:\n{hosts}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="capped"):
+        load_primary_hosts(path)

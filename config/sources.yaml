@@ -110,3 +110,22 @@ sources:
       - tokens
       - oauth
     verified: 2026-11-26
+
+# Trusted first-party docs and advisory hosts. A link to one of these hosts found on
+# any fetched page (including an article that was itself one hop out) may be fetched
+# to read the primary source. Pages on these hosts never unlock further links.
+# Bare hostnames only, at most 10. Hosts that serve user-generated content (for example
+# github.com repositories) are deliberately not listed. Each host answered a real
+# request on the date below.
+primary_hosts_verified: 2026-11-27
+primary_hosts:
+  - developers.google.com
+  - workspace.google.com
+  - cloud.google.com
+  - learn.microsoft.com
+  - docs.github.com
+  - nvd.nist.gov
+  - www.cve.org
+  - arxiv.org
+  - platform.claude.com
+  - modelcontextprotocol.io

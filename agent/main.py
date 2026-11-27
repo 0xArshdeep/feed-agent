@@ -24,7 +24,13 @@ from agent.memory import Memory
 from agent.models import Item
 from agent.prefilter import prefilter
 from agent.scoring import load_prompt_inputs, score_items
-from agent.sources import SourceConfig, allowed_hosts, collect_source, load_sources
+from agent.sources import (
+    SourceConfig,
+    allowed_hosts,
+    collect_source,
+    load_primary_hosts,
+    load_sources,
+)
 
 
 def run(
@@ -37,6 +43,7 @@ def run(
     now: datetime | None = None,
     rubric: str | None = None,
     topics: str | None = None,
+    primary_hosts: list[str] | None = None,
 ) -> Path:
     now = now or datetime.now(UTC)
     limits = settings.limits
@@ -50,7 +57,9 @@ def run(
     http = http_client or httpx.Client(
         timeout=limits.request_timeout_seconds, headers={"User-Agent": USER_AGENT}
     )
-    fetcher = Fetcher(allowed_hosts(sources), limits, logger, client=http)
+    fetcher = Fetcher(
+        allowed_hosts(sources), limits, logger, client=http, primary_hosts=primary_hosts or ()
+    )
     memory = Memory(root / settings.paths.data_dir / "memory.db")
     llm = LLM(client, logger, limits.max_tokens)
     if rubric is None or topics is None:
@@ -205,7 +214,12 @@ def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY is not set in the environment.", file=sys.stderr)
         return 2
-    path = run(load_settings(), load_sources(), anthropic.Anthropic())
+    path = run(
+        load_settings(),
+        load_sources(),
+        anthropic.Anthropic(),
+        primary_hosts=load_primary_hosts(),
+    )
     print(f"Brief written to {path}")
     return 0
 

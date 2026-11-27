@@ -201,3 +201,69 @@ def test_transport_error_logged(limits, logger):
     with pytest.raises(httpx.ConnectTimeout):
         f.get("https://feeds.example.org/rss")
     assert read_log(logger)[-1]["kind"] == "fetch_error"
+
+
+def _primary_fetcher(limits, logger, routes):
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return routes.get(str(request.url), httpx.Response(200, text="ok"))
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    f = Fetcher(ALLOWED, limits, logger, client=client, primary_hosts=["docs.vendor.example"])
+    return f, seen
+
+
+def test_primary_host_link_reachable_from_depth1_page(limits, logger):
+    f, _ = _primary_fetcher(limits, logger, {})
+    parent = f.get("https://blog.example.org/post")
+    f.allow_links_from(parent, ["https://news.other.test/article"])
+    article = f.get("https://news.other.test/article")
+    assert article.depth == 1
+    f.allow_links_from(article, ["https://docs.vendor.example/advisory", "https://random.test/x"])
+    assert f.get("https://docs.vendor.example/advisory").depth == 2
+    with pytest.raises(FetchDenied):
+        f.get("https://random.test/x")  # non-primary link from a depth-1 page
+
+
+def test_primary_host_url_not_fetchable_unless_linked(limits, logger):
+    f, seen = _primary_fetcher(limits, logger, {})
+    with pytest.raises(FetchDenied):
+        f.get("https://docs.vendor.example/anything")
+    assert seen == []
+
+
+def test_primary_host_page_unlocks_nothing(limits, logger):
+    f, _ = _primary_fetcher(limits, logger, {})
+    parent = f.get("https://blog.example.org/post")
+    f.allow_links_from(parent, ["https://docs.vendor.example/a"])
+    primary = f.get("https://docs.vendor.example/a")
+    assert primary.depth == 2
+    assert f.allow_links_from(primary, ["https://docs.vendor.example/b", "https://x.test/"]) == 0
+    with pytest.raises(FetchDenied):
+        f.get("https://docs.vendor.example/b")
+
+
+def test_primary_host_redirect_must_stay_on_host(limits, logger):
+    routes = {
+        "https://docs.vendor.example/old": httpx.Response(
+            301, headers={"location": "https://elsewhere.test/new"}
+        )
+    }
+    f, _ = _primary_fetcher(limits, logger, routes)
+    parent = f.get("https://blog.example.org/post")
+    f.allow_links_from(parent, ["https://docs.vendor.example/old"])
+    with pytest.raises(FetchDenied, match="redirect"):
+        f.get("https://docs.vendor.example/old")
+
+
+def test_primary_fetches_count_against_cap(limits, logger):
+    f, _ = _primary_fetcher(limits, logger, {})
+    parent = f.get("https://blog.example.org/post")
+    links = [f"https://docs.vendor.example/{i}" for i in range(5)]
+    f.allow_links_from(parent, links)
+    for u in links[: limits.max_primary_fetches]:
+        f.get(u)
+    with pytest.raises(FetchCapReached):
+        f.get(links[limits.max_primary_fetches])
