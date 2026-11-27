@@ -278,3 +278,147 @@ def test_entry_over_limit_rejected():
         BriefEntry.model_validate(
             entry_payload(ITEM.url) | {"open_questions": ["ok question?", "y" * 301]}
         )
+
+
+# ---- review fixes ----
+
+
+def _fetcher_with_primary(limits, logger, routes):
+    def handler(req):
+        return routes.get(str(req.url), httpx.Response(404))
+
+    return Fetcher(
+        ["news.example.org"],
+        limits,
+        logger,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        primary_hosts=["docs.vendor.example"],
+    )
+
+
+def test_fragment_in_cited_url_cannot_inject_markup(limits, logger):
+    evil = "https://vendor.test/advisory#> ![t](https://evil.test/p.png)"
+    client = FakeClient(
+        [
+            blocks_response(
+                [tool_block("fetch_page", {"url": "https://vendor.test/advisory"}, "a")]
+            ),
+            blocks_response([tool_block("record_brief_entry", entry_payload(evil), "b")]),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "fetched"
+    assert res.entry.primary_source_url == "https://vendor.test/advisory"
+    md = render_brief(date(2026, 11, 26), [res], _stats(cleared=1))
+    assert "evil.test" not in md and "![" not in md
+
+
+def test_safe_url_encodes_autolink_breakers():
+    from agent.brief import safe_url
+
+    assert safe_url("https://a.test/x> y<z") == "https://a.test/x%3E%20y%3Cz"
+
+
+def test_failed_article_fetch_cannot_be_reported_as_read(limits, logger):
+    payload = entry_payload(ITEM.url) | {"article_is_primary": True}
+    client = FakeClient([blocks_response([tool_block("record_brief_entry", payload)])])
+    fetcher = make_fetcher(limits, logger, {"https://news.example.org/story": httpx.Response(403)})
+    res = write_entry(ITEM, SCORE, fetcher, LLM(client, logger, 100_000), "m", logger)
+    assert res.primary_status == "not_reached"
+
+
+def test_redirected_primary_counts_as_fetched_by_final_url(limits, logger):
+    routes = {
+        "https://vendor.test/old": httpx.Response(301, headers={"location": "/new"}),
+        "https://vendor.test/new": httpx.Response(
+            200, text="<p>Advisory</p>", headers={"content-type": "text/html"}
+        ),
+    }
+    article = ARTICLE.replace("https://vendor.test/advisory", "https://vendor.test/old")
+    routes["https://news.example.org/story"] = httpx.Response(
+        200, text=article, headers={"content-type": "text/html"}
+    )
+    client = FakeClient(
+        [
+            blocks_response([tool_block("fetch_page", {"url": "https://vendor.test/old"}, "a")]),
+            blocks_response(
+                [tool_block("record_brief_entry", entry_payload("https://vendor.test/new"), "b")]
+            ),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger, routes), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "fetched"
+    assert res.entry.primary_source_url == "https://vendor.test/new"
+
+
+def test_tool_fetched_page_unlocks_primary_host_links_only(limits, logger):
+    writeup = (
+        '<article><p>Write-up.</p><a href="https://docs.vendor.example/adv">adv</a>'
+        '<a href="https://random.test/x">x</a></article>'
+    )
+    routes = {
+        "https://news.example.org/story": httpx.Response(
+            200, text=ARTICLE, headers={"content-type": "text/html"}
+        ),
+        "https://vendor.test/advisory": httpx.Response(
+            200, text=writeup, headers={"content-type": "text/html"}
+        ),
+        "https://docs.vendor.example/adv": httpx.Response(
+            200, text="<p>Primary</p>", headers={"content-type": "text/html"}
+        ),
+    }
+    client = FakeClient(
+        [
+            blocks_response(
+                [tool_block("fetch_page", {"url": "https://vendor.test/advisory"}, "a")]
+            ),
+            blocks_response(
+                [tool_block("fetch_page", {"url": "https://docs.vendor.example/adv"}, "b")]
+            ),
+            blocks_response(
+                [
+                    tool_block(
+                        "record_brief_entry", entry_payload("https://docs.vendor.example/adv"), "c"
+                    )
+                ]
+            ),
+        ]
+    )
+    fetcher = _fetcher_with_primary(limits, logger, routes)
+    res = write_entry(ITEM, SCORE, fetcher, LLM(client, logger, 100_000), "m", logger)
+    assert res.primary_status == "fetched"
+    assert res.entry.primary_source_url == "https://docs.vendor.example/adv"
+    first_result = client.calls[1]["messages"][-1]["content"][0]["content"]
+    assert "https://docs.vendor.example/adv" in first_result
+    assert "random.test" not in first_result.split("trusted primary-source hosts")[-1]
+
+
+def test_pdf_primary_source_is_not_read(limits, logger):
+    routes = {
+        "https://vendor.test/advisory": httpx.Response(
+            200, content=b"%PDF-1.7 binary", headers={"content-type": "application/pdf"}
+        )
+    }
+    client = FakeClient(
+        [
+            blocks_response(
+                [tool_block("fetch_page", {"url": "https://vendor.test/advisory"}, "a")]
+            ),
+            blocks_response(
+                [
+                    tool_block(
+                        "record_brief_entry", entry_payload("https://vendor.test/advisory"), "b"
+                    )
+                ]
+            ),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger, routes), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "not_reached"
+    assert client.calls[1]["messages"][-1]["content"][0]["content"].startswith("Not readable")

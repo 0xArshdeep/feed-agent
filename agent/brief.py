@@ -20,16 +20,17 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.articles import Article, fetch_article, page_text
-from agent.fetch import FetchDenied, Fetcher
+from agent.articles import Article, fetch_article, is_textual, page_text
+from agent.fetch import FetchDenied, Fetcher, host_of
 from agent.llm import LLM, response_text, tool_uses
 from agent.log import RunLogger
 from agent.models import Item, Score, normalize_url
-from agent.text import clean_ws
+from agent.text import clean_ws, extract_links
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
 
 PAGE_CHARS = 8000
@@ -152,6 +153,28 @@ class EntryResult:
         return self.primary_status == "fetched"
 
 
+_URL_SAFE = ":/?#[]@!$&'()*+,;=%~-._"
+
+
+def safe_url(url: str) -> str:
+    """Percent-encode anything that could end a markdown autolink or start new markup."""
+    return quote(url, safe=_URL_SAFE)
+
+
+def _norm(url: str) -> str | None:
+    try:
+        return normalize_url(url)
+    except ValueError:
+        return None
+
+
+def _remember(seen: dict[str, str], *urls: str) -> None:
+    for url in urls:
+        key = _norm(url)
+        if key:
+            seen.setdefault(key, url)
+
+
 def write_entry(
     item: Item,
     score: Score,
@@ -164,13 +187,15 @@ def write_entry(
     """Write one brief entry. ``article`` is the page fetched before scoring; if it is
     missing, the item URL is fetched here."""
     meta = {"item_id": item.id}
-    fetched: set[str] = {normalize_url(item.url)}
+    # normalized URL -> the URL actually fetched; only successful fetches go in.
+    article_urls: dict[str, str] = {}
+    tool_fetched: dict[str, str] = {}
     if article is None:
         article = fetch_article(item, fetcher, logger)
     article_text = item.summary
     links: tuple[tuple[str, str], ...] = ()
     if article is not None:
-        fetched.add(normalize_url(article.final_url))
+        _remember(article_urls, article.final_url, item.url)
         article_text = article.text or item.summary
         links = article.links
 
@@ -185,7 +210,6 @@ def write_entry(
         + wrap_untrusted("links found in the article", link_lines, max_chars=6000)
     )
     messages: list[Any] = [{"role": "user", "content": content}]
-    tool_fetched: set[str] = set()
 
     def finish(raw: Any, turn: int) -> EntryResult | str:
         """Validated result, or an error message to send back to the model."""
@@ -194,22 +218,23 @@ def write_entry(
         except ValidationError as exc:
             logger.event("brief_invalid", turn=turn, errors=exc.error_count(), **meta)
             return f"Invalid entry: {exc.error_count()} field errors. Fix them and resubmit."
-        cited = normalize_url(entry.primary_source_url)
-        if cited not in fetched:
-            logger.event(
-                "primary_url_replaced",
-                cited=entry.primary_source_url,
-                reason="not fetched in this loop",
-                **meta,
-            )
-            entry = entry.model_copy(update={"primary_source_url": item.url})
-            cited = normalize_url(item.url)
-        if cited in tool_fetched:
-            status = "fetched"
-        elif entry.article_is_primary:
-            status = "article"
+        cited = _norm(entry.primary_source_url)
+        # The rendered URL is always one we fetched (or the item URL), never the
+        # model's string, so fetched content cannot inject markup through it.
+        if cited and cited in tool_fetched:
+            status, url = "fetched", tool_fetched[cited]
+        elif cited and cited in article_urls and entry.article_is_primary:
+            status, url = "article", article_urls[cited]
         else:
-            status = "not_reached"
+            if not cited or (cited not in article_urls and cited not in tool_fetched):
+                logger.event(
+                    "primary_url_replaced",
+                    cited=entry.primary_source_url,
+                    reason="not successfully fetched in this loop",
+                    **meta,
+                )
+            status, url = "not_reached", item.url
+        entry = entry.model_copy(update={"primary_source_url": url})
         logger.event("primary_status", status=status, **meta)
         return EntryResult(item, score, entry, status)
 
@@ -261,10 +286,9 @@ def write_entry(
         results: list[dict[str, Any]] = []
         for call in calls:
             if call.name == FETCH_TOOL:
-                text, ok = _run_fetch(call.input, fetcher, logger, meta)
-                if ok:
-                    fetched.add(normalize_url(str(call.input.get("url", ""))))
-                    tool_fetched.add(normalize_url(str(call.input.get("url", ""))))
+                text, final_url = _run_fetch(call.input, fetcher, logger, meta)
+                if final_url:
+                    _remember(tool_fetched, final_url, str(call.input.get("url", "")).strip())
                 results.append({"type": "tool_result", "tool_use_id": call.id, "content": text})
             elif call.name == RECORD_TOOL:
                 result = finish(call.input, turn)
@@ -293,19 +317,37 @@ def write_entry(
 
 def _run_fetch(
     tool_input: dict[str, Any], fetcher: Fetcher, logger: RunLogger, meta: dict[str, Any]
-) -> tuple[str, bool]:
+) -> tuple[str, str | None]:
+    """Run fetch_page. Returns (tool result text, final URL if the page was read)."""
     url = str(tool_input.get("url", "")).strip()
     logger.event("tool_call", tool=FETCH_TOOL, url=url, **meta)
     try:
         result = fetcher.get(url)
     except (FetchDenied, httpx.HTTPError) as exc:
         logger.event("tool_result", tool=FETCH_TOOL, url=url, ok=False, error=str(exc), **meta)
-        return f"Fetch refused or failed: {exc}", False
-    ok = result.status == 200
-    logger.event("tool_result", tool=FETCH_TOOL, url=url, ok=ok, status=result.status, **meta)
-    if not ok:
-        return f"HTTP {result.status}", False
-    return wrap_untrusted(f"page {result.final_url}", page_text(result), PAGE_CHARS), True
+        return f"Fetch refused or failed: {exc}", None
+    if result.status != 200 or not is_textual(result):
+        reason = (
+            f"HTTP {result.status}"
+            if result.status != 200
+            else f"unsupported content type: {result.content_type or 'unknown'}"
+        )
+        logger.event("tool_result", tool=FETCH_TOOL, url=url, ok=False, error=reason, **meta)
+        return f"Not readable: {reason}", None
+    logger.event("tool_result", tool=FETCH_TOOL, url=url, ok=True, status=result.status, **meta)
+    text = wrap_untrusted(f"page {result.final_url}", page_text(result), PAGE_CHARS)
+    # Links on this page to trusted primary hosts become fetchable (the Fetcher still
+    # enforces depth); other links are not registered from tool-fetched pages.
+    primary = [
+        u
+        for u, _ in extract_links(result.text, result.final_url)
+        if host_of(u) in fetcher.primary_hosts
+    ][:20]
+    if primary and fetcher.allow_links_from(result, primary):
+        text += "\n\nLinks on this page to trusted primary-source hosts:\n" + "\n".join(
+            f"- {u}" for u in primary
+        )
+    return text, result.final_url
 
 
 # ---- rendering ----
@@ -327,9 +369,11 @@ class RunStats:
 
 def _primary_line(r: EntryResult) -> str:
     if r.primary_status == "fetched":
-        return f"- **Primary source:** <{r.entry.primary_source_url}>"
+        return f"- **Primary source:** <{safe_url(r.entry.primary_source_url)}>"
     if r.primary_status == "article":
-        return f"- **Primary source:** <{r.entry.primary_source_url}> (the article itself)"
+        return (
+            f"- **Primary source:** <{safe_url(r.entry.primary_source_url)}> (the article itself)"
+        )
     return "- **Primary source:** not reached (the article below is secondary coverage)"
 
 
@@ -351,7 +395,7 @@ def render_brief(day: date, entries: list[EntryResult], stats: RunStats) -> str:
             f"- **Score:** {s.total}/15 (relevance {s.relevance}, substance {s.substance}, "
             f"topic fit {s.topic_fit})",
             _primary_line(r),
-            f"- **Article:** <{r.item.url}> ({r.item.source})",
+            f"- **Article:** <{safe_url(r.item.url)}> ({r.item.source})",
             "",
             clean_field(e.what_happened),
             "",

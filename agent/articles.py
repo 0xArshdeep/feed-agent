@@ -25,7 +25,22 @@ class Article:
     links: tuple[tuple[str, str], ...]
 
 
+_TEXTUAL = ("html", "xml", "json")
+
+
+def is_textual(result: FetchResult) -> bool:
+    """True for HTML, XML, JSON and text/*; False for PDFs and other binary bodies."""
+    ct = result.content_type.split(";", 1)[0].strip().lower()
+    if ct:
+        return ct.startswith("text/") or any(t in ct for t in _TEXTUAL)
+    head = result.body[:1024]
+    return not head.startswith(b"%PDF") and b"\x00" not in head
+
+
 def page_text(result: FetchResult, limit: int = PAGE_CHARS) -> str:
+    """Readable text of a response, or "" for unsupported (binary) content."""
+    if not is_textual(result):
+        return ""
     if "html" in result.content_type or result.text.lstrip().startswith("<"):
         return html_to_text(result.text)[:limit]
     return clean_ws(result.text)[:limit]
@@ -41,6 +56,14 @@ def fetch_article(item: Item, fetcher: Fetcher, logger: RunLogger) -> Article | 
         return None
     if result.status != 200:
         logger.event("article_fetch_failed", item_id=item.id, url=item.url, status=result.status)
+        return None
+    if not is_textual(result):
+        logger.event(
+            "article_fetch_failed",
+            item_id=item.id,
+            url=item.url,
+            error=f"unsupported content type: {result.content_type or 'unknown'}",
+        )
         return None
     text = page_text(result)
     links: list[tuple[str, str]] = []

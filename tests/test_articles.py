@@ -82,3 +82,14 @@ def test_score_prompt_includes_article_text_or_fallback_note(limits, logger):
     assert "Full write-up of the flaw." in with_text
     assert with_text.count("<untrusted") == 2
     assert "could not be fetched" in _render(item(), None)
+
+
+def test_binary_article_is_skipped(limits, logger):
+    routes = {
+        "https://news.example.org/a": httpx.Response(
+            200, content=b"%PDF-1.7 ...", headers={"content-type": "application/pdf"}
+        )
+    }
+    f, _ = fetcher_for(limits, logger, routes)
+    assert fetch_article(item(), f, logger) is None
+    assert "unsupported content type" in read_log(logger)[-1]["error"]
