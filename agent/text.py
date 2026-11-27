@@ -22,7 +22,12 @@ def html_to_text(html: str) -> str:
     tree = LexborHTMLParser(html)
     for node in tree.css(_DROP):
         node.decompose()
-    root = tree.css_first("article") or tree.css_first("main") or tree.body or tree.root
+    # Pages often have several <article> blocks (ads, related posts); use the one with
+    # the most text, falling back to <body>.
+    candidates = [clean_ws(n.text(separator=" ")) for n in tree.css("article, main")]
+    if candidates:
+        return max(candidates, key=len)
+    root = tree.body or tree.root
     return clean_ws(root.text(separator=" ") if root else "")
 
 

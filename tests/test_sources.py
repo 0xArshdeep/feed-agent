@@ -269,3 +269,20 @@ def test_load_primary_hosts_capped(tmp_path):
     path.write_text(f"sources: []\nprimary_hosts:\n{hosts}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="capped"):
         load_primary_hosts(path)
+
+
+def test_html_to_text_picks_longest_article_block_over_leading_ad():
+    html = (
+        "<html><body><header>Site header</header>"
+        "<article class='ad'>Sponsored: buy now</article>"
+        "<article><p>The real write-up describes the repo poisoning campaign in detail, "
+        "including the loader and how tokens were stolen.</p></article>"
+        "</body></html>"
+    )
+    text = html_to_text(html)
+    assert text.startswith("The real write-up")
+    assert "Sponsored" not in text
+
+
+def test_html_to_text_falls_back_to_body():
+    assert html_to_text("<html><body><p>Plain page</p></body></html>") == "Plain page"
