@@ -21,6 +21,9 @@ Would a security or platform engineer working with agents care?
 
 - 5: directly changes how they build, configure or defend agent systems, or reports an
   issue in something they likely run.
+- 4: secrets and identity items count on their own, without an AI or agent angle. A
+  credential or token leak, a breach of a secrets manager or identity provider, or an
+  auth flaw that shows how credentials are stolen or exposed can score 4.
 - 3: useful background in their area, but nothing to act on.
 - 1: off-topic or only loosely connected.
 
