@@ -17,7 +17,7 @@ from agent.fetch import Fetcher
 from agent.llm import LLM
 from agent.models import Item, Score
 from tests.conftest import read_log
-from tests.fakes import FakeClient, blocks_response, tool_block
+from tests.fakes import FakeClient, blocks_response, json_response, text_response, tool_block
 
 ITEM = Item(
     source="news",
@@ -131,16 +131,16 @@ def test_invalid_entry_gets_error_then_retry(limits, logger):
     assert client.calls[1]["messages"][-1]["content"][0]["is_error"] is True
 
 
-def test_last_turn_forces_record_tool(limits, logger):
+def test_last_turn_asks_for_json_entry(limits, logger):
     fetch = blocks_response([tool_block("fetch_page", {"url": "https://vendor.test/advisory"})])
-    record = blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url))])
-    client = FakeClient([fetch, fetch, fetch, record])
+    client = FakeClient([fetch, fetch, fetch, json_response(entry_payload(ITEM.url))])
     res = write_entry(
         ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
     )
     assert res is not None
-    assert client.calls[-1]["tool_choice"] == {"type": "tool", "name": "record_brief_entry"}
-    assert client.calls[0]["tool_choice"] == {"type": "any"}
+    assert client.calls[-1]["tool_choice"] == {"type": "none"}
+    assert client.calls[-1]["output_config"]["format"]["type"] == "json_schema"
+    assert client.calls[0]["tool_choice"] == {"type": "auto"}
 
 
 def test_clean_field_strips_links_html_and_markdown():
@@ -184,3 +184,25 @@ def test_render_entries_and_write(tmp_path):
     assert md.count("\n- Which versions") == 1
     path = write_brief(tmp_path / "out", date(2026, 11, 26), md)
     assert path.name == "2026-11-26.md" and path.read_text(encoding="utf-8") == md
+
+
+def test_turn_without_tool_call_gets_one_nudge(limits, logger):
+    client = FakeClient(
+        [
+            text_response("Here is my summary in prose."),
+            blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url))]),
+        ]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res is not None
+    assert "record_brief_entry" in client.calls[1]["messages"][-1]["content"]
+    assert any(r["kind"] == "brief_no_tool_call" for r in read_log(logger))
+
+
+def test_tools_are_strict():
+    from agent.brief import TOOLS
+
+    assert all(t["strict"] is True for t in TOOLS)
+    assert all(t["input_schema"]["additionalProperties"] is False for t in TOOLS)

@@ -2,7 +2,10 @@
 
 For each selected item, the model gets the article text and the links found in it, can
 call ``fetch_page`` (through the same allowlist and one-hop policy as everything else)
-to read a primary source, and must finish with ``record_brief_entry``.
+to read a primary source, and finishes with ``record_brief_entry``. Current models do
+not accept forced tool choice, so the loop uses ``tool_choice: auto`` with strict tool
+schemas, nudges once if a turn ends without a tool call, and on the last turn asks for
+the entry as schema-constrained JSON instead of a tool call.
 
 Output hardening: the cited primary source must be a URL that was actually fetched in
 this item's loop (or the item URL), and URLs and HTML are stripped from free-text fields
@@ -11,6 +14,7 @@ so fetched content cannot plant links or images in the brief.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -21,7 +25,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agent.fetch import FetchDenied, Fetcher, FetchResult
-from agent.llm import LLM, content_to_params, tool_uses
+from agent.llm import LLM, response_text, tool_uses
 from agent.log import RunLogger
 from agent.models import Item, Score, normalize_url
 from agent.text import clean_ws, extract_links, html_to_text
@@ -44,6 +48,19 @@ class BriefEntry(BaseModel):
     open_questions: list[str] = Field(min_length=2, max_length=3)
 
 
+# Plain JSON schema; lengths and counts are enforced by BriefEntry.
+ENTRY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "what_happened": {"type": "string"},
+        "primary_source_url": {"type": "string"},
+        "why_relevant": {"type": "string"},
+        "open_questions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["what_happened", "primary_source_url", "why_relevant", "open_questions"],
+    "additionalProperties": False,
+}
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": FETCH_TOOL,
@@ -52,6 +69,7 @@ TOOLS: list[dict[str, Any]] = [
             "(advisory, paper, docs, repository, vendor write-up) linked from the article. "
             "Only links from the provided list or allowlisted hosts can be fetched."
         ),
+        "strict": True,
         "input_schema": {
             "type": "object",
             "properties": {"url": {"type": "string"}},
@@ -62,7 +80,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": RECORD_TOOL,
         "description": "Record the finished brief entry for this item.",
-        "input_schema": BriefEntry.model_json_schema(),
+        "strict": True,
+        "input_schema": ENTRY_SCHEMA,
     },
 ]
 
@@ -145,58 +164,100 @@ def write_entry(
         + "\n\n"
         + wrap_untrusted("links found in the article", link_lines, max_chars=6000)
     )
-    messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
-    primary_fetched = False
+    messages: list[Any] = [{"role": "user", "content": content}]
+    state = {"primary_fetched": False}
+
+    def finish(raw: Any, turn: int) -> EntryResult | str:
+        """Validated result, or an error message to send back to the model."""
+        try:
+            entry = BriefEntry.model_validate(raw)
+        except ValidationError as exc:
+            logger.event("brief_invalid", turn=turn, errors=exc.error_count(), **meta)
+            return f"Invalid entry: {exc.error_count()} field errors. Fix them and resubmit."
+        if normalize_url(entry.primary_source_url) not in fetched:
+            logger.event(
+                "primary_url_replaced",
+                cited=entry.primary_source_url,
+                reason="not fetched in this loop",
+                **meta,
+            )
+            entry = entry.model_copy(update={"primary_source_url": item.url})
+        return EntryResult(item, score, entry, state["primary_fetched"])
 
     for turn in range(MAX_TURNS):
-        last = turn == MAX_TURNS - 1
+        if turn == MAX_TURNS - 1:
+            # Last turn: no more tools; the entry comes back as schema-constrained JSON.
+            resp = llm.create(
+                purpose="brief",
+                model=model,
+                system=SYSTEM,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice={"type": "none"},
+                output_config={
+                    "format": {"type": "json_schema", "schema": ENTRY_SCHEMA},
+                    "effort": "medium",
+                },
+                max_tokens=8000,
+                meta=meta | {"turn": turn, "final": True},
+            )
+            try:
+                raw = json.loads(response_text(resp))
+            except json.JSONDecodeError:
+                logger.event("brief_invalid", turn=turn, errors="not JSON", **meta)
+                return None
+            result = finish(raw, turn)
+            return result if isinstance(result, EntryResult) else None
+
         resp = llm.create(
             purpose="brief",
             model=model,
             system=SYSTEM,
             messages=messages,
             tools=TOOLS,
-            tool_choice={"type": "tool", "name": RECORD_TOOL} if last else {"type": "any"},
-            max_tokens=1200,
+            tool_choice={"type": "auto"},
+            output_config={"effort": "medium"},
+            max_tokens=8000,
             meta=meta | {"turn": turn},
         )
+        # Pass content back unchanged (thinking blocks included).
+        messages.append({"role": "assistant", "content": resp.content})
         calls = tool_uses(resp)
         if not calls:
             logger.event("brief_no_tool_call", turn=turn, **meta)
-            return None
-        messages.append({"role": "assistant", "content": content_to_params(resp)})
+            messages.append(
+                {"role": "user", "content": f"Call {RECORD_TOOL} now with the finished entry."}
+            )
+            continue
         results: list[dict[str, Any]] = []
         for call in calls:
             if call.name == FETCH_TOOL:
                 text, ok = _run_fetch(call.input, fetcher, logger, meta)
                 if ok:
                     fetched.add(normalize_url(str(call.input.get("url", ""))))
-                    primary_fetched = True
+                    state["primary_fetched"] = True
                 results.append({"type": "tool_result", "tool_use_id": call.id, "content": text})
             elif call.name == RECORD_TOOL:
-                try:
-                    entry = BriefEntry.model_validate(call.input)
-                except ValidationError as exc:
-                    logger.event("brief_invalid", turn=turn, errors=exc.error_count(), **meta)
-                    results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": call.id,
-                            "is_error": True,
-                            "content": f"Invalid entry: {exc.error_count()} field errors. "
-                            "Fix and call record_brief_entry again.",
-                        }
-                    )
-                    continue
-                if normalize_url(entry.primary_source_url) not in fetched:
-                    logger.event(
-                        "primary_url_replaced",
-                        cited=entry.primary_source_url,
-                        reason="not fetched in this loop",
-                        **meta,
-                    )
-                    entry = entry.model_copy(update={"primary_source_url": item.url})
-                return EntryResult(item, score, entry, primary_fetched)
+                result = finish(call.input, turn)
+                if isinstance(result, EntryResult):
+                    return result
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "is_error": True,
+                        "content": result,
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "is_error": True,
+                        "content": f"Unknown tool {call.name}.",
+                    }
+                )
         messages.append({"role": "user", "content": results})
     return None
 
