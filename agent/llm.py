@@ -1,8 +1,14 @@
-"""Thin wrapper over the Anthropic SDK: tool-use calls, a per-run token cap, and a JSONL
-log line for every call."""
+"""Thin wrapper over the Anthropic SDK: structured-output calls, tool-use turns, a
+per-run token cap, and a JSONL log line for every call.
+
+Current models reject forced ``tool_choice``, so single-shot structured answers use
+``output_config.format`` (JSON schema), and tool loops use ``tool_choice: auto`` with
+``strict`` tool schemas.
+"""
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -21,16 +27,10 @@ def tool_uses(resp: Any) -> list[Any]:
     return [b for b in getattr(resp, "content", []) or [] if getattr(b, "type", None) == "tool_use"]
 
 
-def content_to_params(resp: Any) -> list[dict[str, Any]]:
-    """Convert response content blocks into message params for the next turn."""
-    out: list[dict[str, Any]] = []
-    for b in getattr(resp, "content", []) or []:
-        kind = getattr(b, "type", None)
-        if kind == "text":
-            out.append({"type": "text", "text": b.text})
-        elif kind == "tool_use":
-            out.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
-    return out
+def response_text(resp: Any) -> str:
+    return "".join(
+        b.text for b in getattr(resp, "content", []) or [] if getattr(b, "type", None) == "text"
+    )
 
 
 class LLM:
@@ -47,10 +47,11 @@ class LLM:
         purpose: str,
         model: str,
         system: str,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        tool_choice: dict[str, Any],
+        messages: list[Any],
         max_tokens: int,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: dict[str, Any] | None = None,
+        output_config: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
     ) -> Any:
         """One logged model call. Raises TokenBudgetExceeded once the run cap is spent."""
@@ -61,16 +62,22 @@ class LLM:
             )
             raise TokenBudgetExceeded(f"token cap {self.max_tokens_per_run} reached")
 
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": messages,
+        }
+        if tools is not None:
+            kwargs["tools"] = tools
+        if tool_choice is not None:
+            kwargs["tool_choice"] = tool_choice
+        if output_config is not None:
+            kwargs["output_config"] = output_config
+
         started = time.monotonic()
         try:
-            resp = self.client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                system=system,
-                messages=messages,
-                tools=tools,
-                tool_choice=tool_choice,
-            )
+            resp = self.client.messages.create(**kwargs)
         except Exception as exc:
             self.logger.event("model_error", purpose=purpose, model=model, error=repr(exc), **meta)
             raise
@@ -94,34 +101,38 @@ class LLM:
         )
         return resp
 
-    def call_tool(
+    def call_json(
         self,
         *,
         purpose: str,
         model: str,
         system: str,
         content: str,
-        tool_name: str,
-        tool_description: str,
-        input_schema: dict[str, Any],
+        schema: dict[str, Any],
         max_tokens: int,
+        effort: str | None = None,
         meta: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Run one call that must answer through ``tool_name``; return the tool input."""
+    ) -> Any:
+        """One call constrained to a JSON schema; returns the parsed JSON value."""
+        output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
+        if effort:
+            output_config["effort"] = effort
         resp = self.create(
             purpose=purpose,
             model=model,
             system=system,
             messages=[{"role": "user", "content": content}],
-            tools=[
-                {"name": tool_name, "description": tool_description, "input_schema": input_schema}
-            ],
-            tool_choice={"type": "tool", "name": tool_name},
             max_tokens=max_tokens,
+            output_config=output_config,
             meta=meta,
         )
-        block = next((b for b in tool_uses(resp) if b.name == tool_name), None)
-        output = getattr(block, "input", None)
-        if not isinstance(output, dict):
-            raise ModelOutputError(f"no {tool_name} tool call in response")
-        return output
+        stop = getattr(resp, "stop_reason", None)
+        if stop in ("refusal", "max_tokens"):
+            raise ModelOutputError(f"no usable output (stop_reason={stop})")
+        text = response_text(resp)
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ModelOutputError("response was not valid JSON") from exc
+        self.logger.event("model_output", purpose=purpose, output=value, **(meta or {}))
+        return value

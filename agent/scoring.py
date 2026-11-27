@@ -13,7 +13,22 @@ from agent.log import RunLogger
 from agent.models import Item, Score
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
 
-TOOL_NAME = "record_score"
+# Plain JSON schema for structured output; ranges and lengths are checked by Score.
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "topic": {
+            "type": "string",
+            "enum": ["AI security", "secrets & identity", "building with AI"],
+        },
+        "relevance": {"type": "integer"},
+        "substance": {"type": "integer"},
+        "topic_fit": {"type": "integer"},
+        "reason": {"type": "string"},
+    },
+    "required": ["topic", "relevance", "substance", "topic_fit", "reason"],
+    "additionalProperties": False,
+}
 RUBRIC_PATH = REPO_ROOT / "config" / "rubric.md"
 TOPICS_PATH = REPO_ROOT / "config" / "topics.local.md"
 SUMMARY_CHARS = 2000
@@ -35,7 +50,7 @@ def build_system(rubric: str, topics: str) -> str:
         f"<rubric>\n{rubric.strip()}\n</rubric>\n\n"
         f"<topic_notes>\n{topic_block}\n</topic_notes>\n\n"
         f"{UNTRUSTED_NOTICE}\n\n"
-        f"Answer only through the {TOOL_NAME} tool."
+        "Return the topic, the three 1-5 scores and a one-line reason."
     )
 
 
@@ -61,15 +76,14 @@ def score_item(item: Item, llm: LLM, model: str, system: str, logger: RunLogger)
     """Score one item. Returns None if the output fails validation twice."""
     for attempt in (1, 2):
         try:
-            raw = llm.call_tool(
+            raw = llm.call_json(
                 purpose="score",
                 model=model,
                 system=system,
                 content=_render(item),
-                tool_name=TOOL_NAME,
-                tool_description="Record the rubric scores for this item.",
-                input_schema=Score.model_json_schema(),
-                max_tokens=400,
+                schema=OUTPUT_SCHEMA,
+                max_tokens=4000,
+                effort="medium",
                 meta={"item_id": item.id, "attempt": attempt},
             )
             return parse_score(raw)

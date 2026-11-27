@@ -9,7 +9,7 @@ from agent.models import Item
 from agent.prefilter import parse_prefilter, prefilter
 from agent.scoring import build_system, load_prompt_inputs, parse_score, score_items
 from tests.conftest import read_log
-from tests.fakes import FakeClient, tool_response
+from tests.fakes import FakeClient, json_response
 
 GOOD_SCORE = {
     "topic": "AI security",
@@ -70,8 +70,7 @@ def test_prefilter_batches_and_wraps_content(logger):
 
     def responder(kwargs):
         ids = [i.id for i in items if i.id in kwargs["messages"][0]["content"]]
-        return tool_response(
-            "record_prefilter",
+        return json_response(
             {"decisions": [{"id": i, "relevant": n % 2 == 0} for n, i in enumerate(ids)]},
         )
 
@@ -84,7 +83,7 @@ def test_prefilter_batches_and_wraps_content(logger):
 
 def test_prefilter_invalid_twice_fails_closed(logger):
     items = make_items(2)
-    bad = tool_response("record_prefilter", {"decisions": [{"id": items[0].id}]})
+    bad = json_response({"decisions": [{"id": items[0].id}]})
     client = FakeClient([bad, bad])
     out = prefilter(items, LLM(client, logger, 10_000), "haiku", logger)
     assert out == dict.fromkeys([i.id for i in items], False)
@@ -93,8 +92,8 @@ def test_prefilter_invalid_twice_fails_closed(logger):
 
 def test_prefilter_retry_succeeds(logger):
     items = make_items(1)
-    bad = tool_response("record_prefilter", {"oops": 1})
-    good = tool_response("record_prefilter", {"decisions": [{"id": items[0].id, "relevant": True}]})
+    bad = json_response({"oops": 1})
+    good = json_response({"decisions": [{"id": items[0].id, "relevant": True}]})
     out = prefilter(items, LLM(FakeClient([bad, good]), logger, 10_000), "haiku", logger)
     assert out == {items[0].id: True}
 
@@ -143,7 +142,7 @@ def test_parse_score_rejects_non_objects(raw):
 
 def test_score_items_one_call_per_item_with_cap(logger):
     items = make_items(3)
-    client = FakeClient(responder=lambda _: tool_response("record_score", GOOD_SCORE))
+    client = FakeClient(responder=lambda _: json_response(GOOD_SCORE))
     out = score_items(items, LLM(client, logger, 10_000), "sonnet", logger, 2, "rubric", "")
     assert len(out) == 2 and len(client.calls) == 2
     assert all(len(c["messages"]) == 1 for c in client.calls)
@@ -152,8 +151,8 @@ def test_score_items_one_call_per_item_with_cap(logger):
 
 def test_score_items_drops_item_after_two_invalid_outputs(logger):
     items = make_items(2)
-    bad = tool_response("record_score", GOOD_SCORE | {"relevance": 9})
-    good = tool_response("record_score", GOOD_SCORE)
+    bad = json_response(GOOD_SCORE | {"relevance": 9})
+    good = json_response(GOOD_SCORE)
     client = FakeClient([bad, bad, good])
     out = score_items(items, LLM(client, logger, 10_000), "sonnet", logger, 5, "rubric", "")
     assert [i.id for i, _ in out] == [items[1].id]

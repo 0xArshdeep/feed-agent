@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,15 @@ def blocks_response(blocks: list, in_tok: int = 100, out_tok: int = 20):
         content=blocks,
         usage=SimpleNamespace(input_tokens=in_tok, output_tokens=out_tok),
         stop_reason="tool_use",
+    )
+
+
+def json_response(payload: Any, in_tok: int = 100, out_tok: int = 20, stop: str = "end_turn"):
+    """A structured-output response: one text block holding JSON."""
+    return SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+        usage=SimpleNamespace(input_tokens=in_tok, output_tokens=out_tok),
+        stop_reason=stop,
     )
 
 

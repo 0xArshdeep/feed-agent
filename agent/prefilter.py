@@ -11,8 +11,25 @@ from agent.log import RunLogger
 from agent.models import Item
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
 
-TOOL_NAME = "record_prefilter"
 SUMMARY_CHARS = 600
+
+# Plain JSON schema for structured output; value checks happen in pydantic below.
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decisions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "relevant": {"type": "boolean"}},
+                "required": ["id", "relevant"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["decisions"],
+    "additionalProperties": False,
+}
 
 SYSTEM = f"""You screen news and research items for a reader who works on security for \
 AI agents and platforms.
@@ -24,7 +41,7 @@ is a general security story with no AI, agent, secrets or identity angle, answer
 
 {UNTRUSTED_NOTICE}
 
-Return exactly one decision per item id through the {TOOL_NAME} tool."""
+Return exactly one decision per item id."""
 
 
 class PrefilterDecision(BaseModel):
@@ -80,15 +97,14 @@ def prefilter(
         ids = [it.id for it in batch]
         for attempt in (1, 2):
             try:
-                raw = llm.call_tool(
+                raw = llm.call_json(
                     purpose="prefilter",
                     model=model,
                     system=SYSTEM,
                     content=_render(batch),
-                    tool_name=TOOL_NAME,
-                    tool_description="Record a relevant yes/no decision for every item id.",
-                    input_schema=PrefilterOutput.model_json_schema(),
-                    max_tokens=64 + 24 * len(batch),
+                    schema=OUTPUT_SCHEMA,
+                    max_tokens=4000 + 40 * len(batch),
+                    effort="low",
                     meta={"item_ids": ids, "attempt": attempt},
                 )
                 decisions.update(parse_prefilter(raw, ids))
