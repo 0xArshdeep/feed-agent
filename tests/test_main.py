@@ -85,6 +85,7 @@ def responder(kwargs):
                     "primary_source_url": "https://vendor.test/adv",
                     "why_relevant": "Agents using this server can lose credentials.",
                     "open_questions": ["Which versions?", "Was it exploited?"],
+                    "article_is_primary": False,
                 },
                 "b",
             )

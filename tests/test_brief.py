@@ -38,6 +38,7 @@ def entry_payload(url: str) -> dict:
         "primary_source_url": url,
         "why_relevant": "Affects agents that run untrusted tools.",
         "open_questions": ["Which versions are affected?", "Is there a workaround?"],
+        "article_is_primary": False,
     }
 
 
@@ -176,7 +177,7 @@ def test_render_nothing_today():
 def test_render_entries_and_write(tmp_path):
     entry = BriefEntry.model_validate(entry_payload("https://vendor.test/advisory"))
     md = render_brief(
-        date(2026, 11, 26), [EntryResult(ITEM, SCORE, entry, True)], _stats(cleared=1)
+        date(2026, 11, 26), [EntryResult(ITEM, SCORE, entry, "fetched")], _stats(cleared=1)
     )
     assert "## 1. Agent framework flaw disclosed" in md
     assert "**Score:** 13/15" in md
@@ -206,3 +207,51 @@ def test_tools_are_strict():
 
     assert all(t["strict"] is True for t in TOOLS)
     assert all(t["input_schema"]["additionalProperties"] is False for t in TOOLS)
+
+
+def _render_one(status: str, url: str) -> str:
+    entry = BriefEntry.model_validate(entry_payload(url))
+    return render_brief(
+        date(2026, 11, 26), [EntryResult(ITEM, SCORE, entry, status)], _stats(cleared=1)
+    )
+
+
+def test_render_primary_not_reached_does_not_cite_article_as_primary():
+    md = _render_one("not_reached", ITEM.url)
+    assert "**Primary source:** not reached" in md
+    assert f"**Primary source:** <{ITEM.url}>" not in md
+    assert f"**Article:** <{ITEM.url}>" in md
+
+
+def test_render_article_is_primary():
+    md = _render_one("article", ITEM.url)
+    assert f"**Primary source:** <{ITEM.url}> (the article itself)" in md
+
+
+def test_status_not_reached_when_article_cited_but_not_primary(limits, logger):
+    client = FakeClient(
+        [blocks_response([tool_block("record_brief_entry", entry_payload(ITEM.url))])]
+    )
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "not_reached"
+
+
+def test_status_article_when_model_says_article_is_primary(limits, logger):
+    payload = entry_payload(ITEM.url) | {"article_is_primary": True}
+    client = FakeClient([blocks_response([tool_block("record_brief_entry", payload)])])
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "article"
+
+
+def test_status_not_reached_when_cited_url_was_never_fetched(limits, logger):
+    payload = entry_payload("https://vendor.test/advisory") | {"article_is_primary": False}
+    client = FakeClient([blocks_response([tool_block("record_brief_entry", payload)])])
+    res = write_entry(
+        ITEM, SCORE, make_fetcher(limits, logger), LLM(client, logger, 100_000), "m", logger
+    )
+    assert res.primary_status == "not_reached"
+    assert res.entry.primary_source_url == ITEM.url

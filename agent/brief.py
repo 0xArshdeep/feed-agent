@@ -46,6 +46,7 @@ class BriefEntry(BaseModel):
     primary_source_url: str = Field(min_length=8, max_length=500)
     why_relevant: str = Field(min_length=5, max_length=300)
     open_questions: list[str] = Field(min_length=2, max_length=3)
+    article_is_primary: bool = Field(strict=True)
 
 
 # Plain JSON schema; lengths and counts are enforced by BriefEntry.
@@ -56,8 +57,15 @@ ENTRY_SCHEMA: dict[str, Any] = {
         "primary_source_url": {"type": "string"},
         "why_relevant": {"type": "string"},
         "open_questions": {"type": "array", "items": {"type": "string"}},
+        "article_is_primary": {"type": "boolean"},
     },
-    "required": ["what_happened", "primary_source_url", "why_relevant", "open_questions"],
+    "required": [
+        "what_happened",
+        "primary_source_url",
+        "why_relevant",
+        "open_questions",
+        "article_is_primary",
+    ],
     "additionalProperties": False,
 }
 
@@ -101,6 +109,11 @@ item URL).
    - why_relevant: one line on why a security or platform engineer working with agents \
 would care.
    - open_questions: 2-3 questions the source leaves unanswered.
+   - article_is_primary: true only if the article itself is the original source (the \
+vendor's own advisory or post, the paper, the researchers' own write-up); false for news \
+coverage or commentary about it.
+If you could not read the primary source, say so in what_happened and set \
+primary_source_url to the item URL.
 Write plain text only: no URLs, markdown or HTML in the text fields.
 
 {UNTRUSTED_NOTICE}"""
@@ -123,7 +136,11 @@ class EntryResult:
     item: Item
     score: Score
     entry: BriefEntry
-    primary_fetched: bool
+    primary_status: str  # "fetched" | "article" | "not_reached"
+
+    @property
+    def primary_fetched(self) -> bool:
+        return self.primary_status == "fetched"
 
 
 def write_entry(
@@ -159,7 +176,7 @@ def write_entry(
         + wrap_untrusted("links found in the article", link_lines, max_chars=6000)
     )
     messages: list[Any] = [{"role": "user", "content": content}]
-    state = {"primary_fetched": False}
+    tool_fetched: set[str] = set()
 
     def finish(raw: Any, turn: int) -> EntryResult | str:
         """Validated result, or an error message to send back to the model."""
@@ -168,7 +185,8 @@ def write_entry(
         except ValidationError as exc:
             logger.event("brief_invalid", turn=turn, errors=exc.error_count(), **meta)
             return f"Invalid entry: {exc.error_count()} field errors. Fix them and resubmit."
-        if normalize_url(entry.primary_source_url) not in fetched:
+        cited = normalize_url(entry.primary_source_url)
+        if cited not in fetched:
             logger.event(
                 "primary_url_replaced",
                 cited=entry.primary_source_url,
@@ -176,7 +194,15 @@ def write_entry(
                 **meta,
             )
             entry = entry.model_copy(update={"primary_source_url": item.url})
-        return EntryResult(item, score, entry, state["primary_fetched"])
+            cited = normalize_url(item.url)
+        if cited in tool_fetched:
+            status = "fetched"
+        elif entry.article_is_primary:
+            status = "article"
+        else:
+            status = "not_reached"
+        logger.event("primary_status", status=status, **meta)
+        return EntryResult(item, score, entry, status)
 
     for turn in range(MAX_TURNS):
         if turn == MAX_TURNS - 1:
@@ -229,7 +255,7 @@ def write_entry(
                 text, ok = _run_fetch(call.input, fetcher, logger, meta)
                 if ok:
                     fetched.add(normalize_url(str(call.input.get("url", ""))))
-                    state["primary_fetched"] = True
+                    tool_fetched.add(normalize_url(str(call.input.get("url", ""))))
                 results.append({"type": "tool_result", "tool_use_id": call.id, "content": text})
             elif call.name == RECORD_TOOL:
                 result = finish(call.input, turn)
@@ -290,6 +316,14 @@ class RunStats:
     min_total: int
 
 
+def _primary_line(r: EntryResult) -> str:
+    if r.primary_status == "fetched":
+        return f"- **Primary source:** <{r.entry.primary_source_url}>"
+    if r.primary_status == "article":
+        return f"- **Primary source:** <{r.entry.primary_source_url}> (the article itself)"
+    return "- **Primary source:** not reached (the article below is secondary coverage)"
+
+
 def render_brief(day: date, entries: list[EntryResult], stats: RunStats) -> str:
     lines = [f"# AI x security brief: {day.isoformat()}", ""]
     if not entries:
@@ -307,7 +341,7 @@ def render_brief(day: date, entries: list[EntryResult], stats: RunStats) -> str:
             f"- **Topic:** {s.topic}",
             f"- **Score:** {s.total}/15 (relevance {s.relevance}, substance {s.substance}, "
             f"topic fit {s.topic_fit})",
-            f"- **Primary source:** <{e.primary_source_url}>",
+            _primary_line(r),
             f"- **Article:** <{r.item.url}> ({r.item.source})",
             "",
             clean_field(e.what_happened),
