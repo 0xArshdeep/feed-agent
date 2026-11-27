@@ -10,7 +10,7 @@ import httpx
 from agent.config import DEFAULT_SETTINGS, load_settings
 from agent.main import run
 from agent.sources import SourceConfig
-from tests.fakes import FakeClient, blocks_response, tool_block, tool_response
+from tests.fakes import FakeClient, blocks_response, json_response, tool_block
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 
@@ -55,18 +55,16 @@ SOURCES = [
 
 
 def responder(kwargs):
-    tool_names = {t["name"] for t in kwargs["tools"]}
     content = kwargs["messages"][0]["content"]
-    if "record_prefilter" in tool_names:
+    is_json = "format" in kwargs.get("output_config", {}) and "tools" not in kwargs
+    if is_json and "Items to screen" in content:
         ids = [line.split("id: ", 1)[1] for line in content.splitlines() if line.startswith("id: ")]
-        return tool_response(
-            "record_prefilter",
+        return json_response(
             {"decisions": [{"id": i, "relevant": True} for i in ids]},
         )
-    if "record_score" in tool_names:
+    if is_json and "Item to score" in content:
         high = "MCP" in content
-        return tool_response(
-            "record_score",
+        return json_response(
             {
                 "topic": "AI security",
                 "relevance": 5 if high else 2,
@@ -157,3 +155,43 @@ def test_source_failure_does_not_stop_run(tmp_path):
     )
     assert "Nothing cleared the bar today" in path.read_text(encoding="utf-8")
     assert "0 sources read (1 failed)" in path.read_text(encoding="utf-8")
+
+
+def test_api_error_writes_brief_and_leaves_items_unseen(tmp_path):
+    import anthropic
+
+    settings = load_settings(DEFAULT_SETTINGS)
+    request = httpx.Request("POST", "https://api.example/v1/messages")
+
+    def failing(_kwargs):
+        raise anthropic.BadRequestError(
+            "bad", response=httpx.Response(400, request=request), body=None
+        )
+
+    run(
+        settings,
+        SOURCES,
+        FakeClient(responder=failing),
+        root=tmp_path,
+        http_client=http_client(),
+        now=NOW,
+        rubric="r",
+        topics="",
+    )
+    log = [
+        json.loads(x) for x in next((tmp_path / "logs").glob("*.jsonl")).read_text().splitlines()
+    ]
+    assert any(r["kind"] == "run_error" for r in log)
+    assert log[-1]["kind"] == "run_end" and log[-1]["api_failed"] is True
+    # retried next run: the feed items are still new
+    path = run(
+        settings,
+        SOURCES,
+        FakeClient(responder=responder),
+        root=tmp_path,
+        http_client=http_client(),
+        now=NOW,
+        rubric="r",
+        topics="",
+    )
+    assert "## 1. Prompt injection in an MCP server" in path.read_text(encoding="utf-8")

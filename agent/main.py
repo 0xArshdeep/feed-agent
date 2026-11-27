@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import anthropic
 import httpx
 
 from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
@@ -93,6 +94,7 @@ def run(
                 cap="max_items_prefiltered",
                 dropped=len(new) - len(to_prefilter),
             )
+        api_failed = False
         kept: list[Item] = []
         scored: list = []
         entries: list[EntryResult] = []
@@ -145,6 +147,10 @@ def run(
                     entries.append(result)
         except TokenBudgetExceeded as exc:
             logger.event("run_truncated", reason=str(exc))
+        except anthropic.APIError as exc:
+            # Write what we have, but leave items unmarked so the next run retries them.
+            api_failed = True
+            logger.event("run_error", stage="model", error=repr(exc))
 
         # 7. Write
         stats = RunStats(
@@ -161,10 +167,12 @@ def run(
         )
         day = now.date()
         path = write_brief(root / settings.paths.out_dir, day, render_brief(day, entries, stats))
-        memory.mark_seen(new, logger.run_id)
+        if not api_failed:
+            memory.mark_seen(new, logger.run_id)
         logger.event(
             "run_end",
             out=str(path),
+            api_failed=api_failed,
             brief_items=len(entries),
             model_calls=llm.calls,
             tokens=llm.tokens_used,
@@ -183,8 +191,6 @@ def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY is not set in the environment.", file=sys.stderr)
         return 2
-    import anthropic
-
     path = run(load_settings(), load_sources(), anthropic.Anthropic())
     print(f"Brief written to {path}")
     return 0
