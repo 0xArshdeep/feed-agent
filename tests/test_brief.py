@@ -255,3 +255,26 @@ def test_status_not_reached_when_cited_url_was_never_fetched(limits, logger):
     )
     assert res.primary_status == "not_reached"
     assert res.entry.primary_source_url == ITEM.url
+
+
+def test_prompt_states_the_limits_the_validator_enforces():
+    from agent.brief import QUESTION_MAX, SYSTEM, WHAT_MAX, WHY_MAX
+
+    assert "2-3 plain sentences" in SYSTEM
+    assert f"at most {WHAT_MAX} characters" in SYSTEM
+    assert f"at most {WHY_MAX} characters" in SYSTEM
+    assert f"at most {QUESTION_MAX} characters" in SYSTEM
+
+
+def test_entry_over_limit_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from agent.brief import WHAT_MAX
+
+    with pytest.raises(ValidationError):
+        BriefEntry.model_validate(entry_payload(ITEM.url) | {"what_happened": "x" * (WHAT_MAX + 1)})
+    with pytest.raises(ValidationError):
+        BriefEntry.model_validate(
+            entry_payload(ITEM.url) | {"open_questions": ["ok question?", "y" * 301]}
+        )

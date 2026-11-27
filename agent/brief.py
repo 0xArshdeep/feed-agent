@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -39,13 +39,20 @@ FETCH_TOOL = "fetch_page"
 RECORD_TOOL = "record_brief_entry"
 
 
+WHAT_MAX = 800
+WHY_MAX = 300
+QUESTION_MAX = 300
+
+
 class BriefEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    what_happened: str = Field(min_length=20, max_length=800)
+    what_happened: str = Field(min_length=20, max_length=WHAT_MAX)
     primary_source_url: str = Field(min_length=8, max_length=500)
-    why_relevant: str = Field(min_length=5, max_length=300)
-    open_questions: list[str] = Field(min_length=2, max_length=3)
+    why_relevant: str = Field(min_length=5, max_length=WHY_MAX)
+    open_questions: list[Annotated[str, Field(min_length=5, max_length=QUESTION_MAX)]] = Field(
+        min_length=2, max_length=3
+    )
     article_is_primary: bool = Field(strict=True)
 
 
@@ -103,12 +110,14 @@ Steps:
 vendor write-up, not a news article about it. If the article is itself the primary source, \
 use it. You may call {FETCH_TOOL} at most twice to read candidates from the link list.
 3. Call {RECORD_TOOL} with:
-   - what_happened: 2-3 plain sentences on what the source reports.
+   - what_happened: 2-3 plain sentences on what the source reports, at most \
+{WHAT_MAX} characters. Longer entries are rejected.
    - primary_source_url: the primary source you actually read (a URL you fetched, or the \
 item URL).
-   - why_relevant: one line on why a security or platform engineer working with agents \
-would care.
-   - open_questions: 2-3 questions the source leaves unanswered.
+   - why_relevant: one line, at most {WHY_MAX} characters, on why a security or platform \
+engineer working with agents would care.
+   - open_questions: 2-3 questions the source leaves unanswered, each at most \
+{QUESTION_MAX} characters.
    - article_is_primary: true only if the article itself is the original source (the \
 vendor's own advisory or post, the paper, the researchers' own write-up); false for news \
 coverage or commentary about it.
