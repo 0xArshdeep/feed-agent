@@ -41,6 +41,10 @@ class LLM:
         self.tokens_used = 0
         self.calls = 0
 
+    @property
+    def exhausted(self) -> bool:
+        return self.tokens_used >= self.max_tokens_per_run
+
     def create(
         self,
         *,

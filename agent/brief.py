@@ -418,8 +418,12 @@ def render_brief(day: date, entries: list[EntryResult], stats: RunStats) -> str:
     return "\n".join(lines)
 
 
-def write_brief(out_dir: Path, day: date, markdown: str) -> Path:
+def write_brief(out_dir: Path, day: date, markdown: str, run_id: str = "") -> Path:
+    """Write the day's brief. A later run on the same day writes a run-suffixed file
+    instead of replacing the earlier brief."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{day.isoformat()}.md"
+    if path.exists() and run_id:
+        path = out_dir / f"{day.isoformat()}.{run_id}.md"
     path.write_text(markdown, encoding="utf-8", newline="\n")
     return path

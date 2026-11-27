@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from agent.articles import Article
 from agent.config import REPO_ROOT
-from agent.llm import LLM, ModelOutputError
+from agent.llm import LLM, ModelOutputError, TokenBudgetExceeded
 from agent.log import RunLogger
 from agent.models import Item, Score
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
@@ -127,7 +127,11 @@ def score_items(
     scored: list[tuple[Item, Score]] = []
     for item in items[:max_items]:
         article = (articles or {}).get(item.id)
-        score = score_item(item, llm, model, system, logger, article)
+        try:
+            score = score_item(item, llm, model, system, logger, article)
+        except TokenBudgetExceeded:
+            logger.event("score_truncated", scored=len(scored))
+            break
         if score is not None:
             scored.append((item, score))
     return scored

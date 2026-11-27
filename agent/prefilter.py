@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.llm import LLM, ModelOutputError
+from agent.llm import LLM, ModelOutputError, TokenBudgetExceeded
 from agent.log import RunLogger
 from agent.models import Item
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
@@ -89,8 +89,10 @@ def prefilter(
     logger: RunLogger,
     batch_size: int = 25,
 ) -> dict[str, bool]:
-    """Return {item_id: relevant}. A batch whose output fails validation twice is marked
-    not relevant and logged, so a bad response cannot push items through."""
+    """Return {item_id: relevant} for every batch that finished. A batch whose output
+    fails validation twice is marked not relevant and logged, so a bad response cannot
+    push items through. If the token cap is hit, the finished batches are returned and
+    the rest are left without a decision."""
     decisions: dict[str, bool] = {}
     for start in range(0, len(items), batch_size):
         batch = items[start : start + batch_size]
@@ -109,6 +111,9 @@ def prefilter(
                 )
                 decisions.update(parse_prefilter(raw, ids))
                 break
+            except TokenBudgetExceeded:
+                logger.event("prefilter_truncated", remaining=len(items) - start)
+                return decisions
             except ModelOutputError as exc:
                 logger.event("prefilter_invalid", item_ids=ids, attempt=attempt, error=str(exc))
         else:

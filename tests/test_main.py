@@ -144,6 +144,9 @@ def test_full_run_writes_brief_and_logs(tmp_path):
         topics="",
     )
     assert "Nothing cleared the bar today" in path2.read_text(encoding="utf-8")
+    # the morning brief is not replaced by a later run on the same day
+    assert path2 != path and path2.name.startswith("2026-11-26.")
+    assert "## 1. Prompt injection" in path.read_text(encoding="utf-8")
 
 
 def test_source_failure_does_not_stop_run(tmp_path):
@@ -205,3 +208,48 @@ def test_api_error_writes_brief_and_leaves_items_unseen(tmp_path):
         topics="",
     )
     assert "## 1. Prompt injection in an MCP server" in path.read_text(encoding="utf-8")
+
+
+def _log(tmp_path):
+    return [
+        json.loads(x) for x in next((tmp_path / "logs").glob("*.jsonl")).read_text().splitlines()
+    ]
+
+
+def _run(tmp_path, client, settings=None):
+    return run(
+        settings or load_settings(DEFAULT_SETTINGS),
+        SOURCES,
+        client,
+        root=tmp_path,
+        http_client=http_client(),
+        now=NOW,
+        rubric="r",
+        topics="",
+    )
+
+
+def test_items_over_prefilter_cap_stay_new_for_next_run(tmp_path):
+    base = load_settings(DEFAULT_SETTINGS)
+    capped = base.model_copy(
+        update={"limits": base.limits.model_copy(update={"max_items_prefiltered": 1})}
+    )
+    _run(tmp_path, FakeClient(responder=responder), capped)
+    assert _log(tmp_path)[-1]["left_for_next_run"] == 1
+    # next run (no cap) sees the remaining item as new
+    _run(tmp_path, FakeClient(responder=responder))
+    assert _log(tmp_path)[-1]["new"] == 1
+
+
+def test_token_cap_mid_scoring_keeps_partial_scores_and_leaves_rest(tmp_path):
+    base = load_settings(DEFAULT_SETTINGS)
+    # prefilter (1 call) + first score call use the whole budget
+    tight = base.model_copy(update={"limits": base.limits.model_copy(update={"max_tokens": 240})})
+    client = FakeClient(responder=responder)
+    path = _run(tmp_path, client, tight)
+    log = _log(tmp_path)
+    kinds = [r["kind"] for r in log]
+    assert "score_truncated" in kinds and kinds.count("score") == 1
+    end = log[-1]
+    assert end["scored"] == 1 and end["left_for_next_run"] >= 1
+    assert path.exists()

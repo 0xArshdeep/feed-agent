@@ -173,3 +173,23 @@ def test_repo_rubric_exists_and_excludes_engagement():
     rubric, _ = load_prompt_inputs(topics_path=Path("/nonexistent/topics.local.md"))
     assert "relevance" in rubric and "substance" in rubric
     assert "not criteria" in rubric
+
+
+def test_prefilter_returns_finished_batches_when_budget_runs_out(logger):
+    items = make_items(3)
+
+    def responder(kwargs):
+        ids = [i.id for i in items if i.id in kwargs["messages"][0]["content"]]
+        return json_response({"decisions": [{"id": i, "relevant": True} for i in ids]})
+
+    llm = LLM(FakeClient(responder=responder), logger, max_tokens_per_run=100)
+    out = prefilter(items, llm, "haiku", logger, batch_size=2)
+    assert set(out) == {items[0].id, items[1].id}  # third item has no decision
+    assert any(r["kind"] == "prefilter_truncated" for r in read_log(logger))
+
+
+def test_score_items_returns_partial_when_budget_runs_out(logger):
+    items = make_items(3)
+    llm = LLM(FakeClient(responder=lambda _: json_response(GOOD_SCORE)), logger, 100)
+    out = score_items(items, llm, "sonnet", logger, 5, "rubric", "")
+    assert len(out) == 1

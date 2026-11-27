@@ -105,6 +105,9 @@ def run(
                 dropped=len(new) - len(to_prefilter),
             )
         api_failed = False
+        # Items with a final decision this run; only these are marked seen. Items left
+        # out by a cap, the token budget or an API error stay new for the next run.
+        processed: list[Item] = []
         kept: list[Item] = []
         articles: dict = {}
         scored: list = []
@@ -113,10 +116,14 @@ def run(
         try:
             decisions = prefilter(to_prefilter, llm, settings.models.prefilter, logger)
             for it in to_prefilter:
-                keep = decisions.get(it.id, False)
+                if it.id not in decisions:
+                    continue
+                keep = decisions[it.id]
                 memory.record_decision(it, logger.run_id, "prefilter", "keep" if keep else "drop")
                 if keep:
                     kept.append(it)
+                else:
+                    processed.append(it)
 
             # 4. Fetch the linked page for each kept item, then score with its text
             if len(kept) > limits.max_items_scored:
@@ -138,6 +145,11 @@ def run(
                 topics,
                 articles,
             )
+            if llm.exhausted:
+                processed.extend(it for it, _ in scored)
+            else:
+                # every item sent to scoring got a score or two invalid outputs
+                processed.extend(to_score)
             for it, sc in scored:
                 memory.record_score(it, logger.run_id, settings.models.scoring, sc)
                 logger.event(
@@ -168,10 +180,15 @@ def run(
                 memory.record_decision(it, logger.run_id, "brief", decision)
                 if result:
                     entries.append(result)
+            if llm.exhausted:
+                # cleared items without an entry get another chance next run
+                briefed = {r.item.id for r in entries}
+                unfinished = {it.id for it, _ in cleared if it.id not in briefed}
+                processed = [it for it in processed if it.id not in unfinished]
         except TokenBudgetExceeded as exc:
             logger.event("run_truncated", reason=str(exc))
         except anthropic.APIError as exc:
-            # Write what we have, but leave items unmarked so the next run retries them.
+            # Write what we have; items without a final decision stay unmarked.
             api_failed = True
             logger.event("run_error", stage="model", error=repr(exc))
 
@@ -189,13 +206,18 @@ def run(
             min_total=settings.brief.min_total_score,
         )
         day = now.date()
-        path = write_brief(root / settings.paths.out_dir, day, render_brief(day, entries, stats))
-        if not api_failed:
-            memory.mark_seen(new, logger.run_id)
+        path = write_brief(
+            root / settings.paths.out_dir, day, render_brief(day, entries, stats), logger.run_id
+        )
+        memory.mark_seen(processed, logger.run_id)
+        if llm.exhausted:
+            logger.event("run_truncated", reason="token cap reached")
         logger.event(
             "run_end",
             out=str(path),
             api_failed=api_failed,
+            marked_seen=len(processed),
+            left_for_next_run=len(new) - len(processed),
             brief_items=len(entries),
             model_calls=llm.calls,
             tokens=llm.tokens_used,
