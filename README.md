@@ -37,3 +37,66 @@ directories are gitignored.
 Sources are in `config/sources.yaml`; check them after any edit with
 `uv run python scripts/check_sources.py`. Optional personal topic notes go in
 `config/topics.local.md` (gitignored).
+
+### Daily schedule (Windows)
+
+```powershell
+powershell -NoProfile -File scripts\register_task.ps1          # daily at 07:00
+powershell -NoProfile -File scripts\register_task.ps1 -At 06:30
+```
+
+The task runs as the current user while logged on, so it uses the user-level
+`ANTHROPIC_API_KEY`; the key is not stored in the task. It starts as soon as possible
+after a missed start, may wake the computer, and appends output to `logs/scheduler.log`.
+
+## Fetch policy
+
+- **Allowlist:** hosts of the URLs in `config/sources.yaml`.
+- **One hop:** links found in an allowlisted response (item links, article links).
+- **Primary hosts:** a short list of first-party docs and advisory hosts
+  (`primary_hosts` in `config/sources.yaml`). A link to one of them found on any fetched
+  page may be fetched; pages on these hosts never unlock further links.
+- Redirects are re-checked on every hop. Only http(s); no IP literals or localhost.
+- Hard caps per run on fetches, one-hop fetches, response size, items and tokens
+  (`config/settings.yaml`). Every allowed or denied URL is logged.
+
+## Version log
+
+### v1 (in progress)
+
+Pipeline: collect (16 public sources) → dedupe (SQLite, URL and title hash) → prefilter
+(Haiku, batched yes/no) → fetch each kept item's page → score (Sonnet, one call per item,
+JSON-schema output) → read the primary source for the top items (tool loop with
+`fetch_page`) → write the brief.
+
+What worked:
+- Source checks with real requests caught moved or dead feeds before they were used
+  (several blogs had moved hosts; one vendor feed no longer exists).
+- Structured output plus pydantic validation: no unparseable model output in test runs;
+  invalid entries are retried once and then dropped or rejected, never passed through.
+- Scoring one item per call keeps one page's text from influencing another item's score.
+- The fetch policy held in live runs: every off-policy request (cross-host redirects,
+  unregistered second-hop links) was denied and logged.
+- Briefs say when the primary source was not reached instead of citing secondary
+  coverage as the primary source.
+
+What didn't, and what changed:
+- **Forced tool choice was rejected by current models** (HTTP 400). Single-shot calls
+  moved to `output_config.format` (JSON schema); the brief loop uses `tool_choice: auto`
+  with strict tool schemas, one re-prompt, and a schema-constrained final turn. Unit tests
+  with a fake client could not catch this; only a live run did.
+- **Scoring from feed teasers was too thin.** Substance can't be judged from a two-line
+  summary or a bare HN title, so nothing reached the threshold. The pipeline now fetches
+  the linked page before scoring.
+- **One-hop limits.** For items found via aggregators, the article is already the one
+  allowed hop, so the real primary source was out of reach. Added the `primary_hosts`
+  tier rather than allowing a general second hop.
+- **HTML extraction.** Taking the first `<article>` element picked up an ad block on some
+  news pages; extraction now takes the longest `article`/`main` block.
+- **Score variance.** Re-scoring the same item can move a dimension by ±1, so items at the
+  threshold can flip between runs. Thresholds should be judged over several days.
+- **Brief length.** The model wrote longer summaries than asked; the prompt now states the
+  same character limits the validator enforces.
+
+Still to do for v1: five consecutive scheduled days, scanner runs on the `v1.0` tag, and
+the go-public checklist in PLAN.md §8.
