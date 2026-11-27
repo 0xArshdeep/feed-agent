@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from agent.articles import Article
 from agent.config import REPO_ROOT
 from agent.llm import LLM, ModelOutputError
 from agent.log import RunLogger
@@ -62,17 +63,34 @@ def parse_score(raw: object) -> Score:
         raise ModelOutputError(f"invalid score output; bad fields: {', '.join(fields)}") from exc
 
 
-def _render(item: Item) -> str:
+ARTICLE_CHARS = 6000
+
+
+def _render(item: Item, article: Article | None = None) -> str:
     published = item.published.isoformat() if item.published else "unknown"
-    return "Item to score:\n\n" + wrap_untrusted(
+    text = "Item to score:\n\n" + wrap_untrusted(
         f"item {item.id}",
         f"source: {item.source}\nurl: {item.url}\npublished: {published}\n"
         f"title: {item.title}\nsummary: {item.summary[:SUMMARY_CHARS]}",
         max_chars=SUMMARY_CHARS + 1000,
     )
+    if article is not None:
+        text += "\n\nText of the linked page:\n\n" + wrap_untrusted(
+            "article text", article.text, max_chars=ARTICLE_CHARS
+        )
+    else:
+        text += "\n\n(The linked page could not be fetched; judge from the summary.)"
+    return text
 
 
-def score_item(item: Item, llm: LLM, model: str, system: str, logger: RunLogger) -> Score | None:
+def score_item(
+    item: Item,
+    llm: LLM,
+    model: str,
+    system: str,
+    logger: RunLogger,
+    article: Article | None = None,
+) -> Score | None:
     """Score one item. Returns None if the output fails validation twice."""
     for attempt in (1, 2):
         try:
@@ -80,7 +98,7 @@ def score_item(item: Item, llm: LLM, model: str, system: str, logger: RunLogger)
                 purpose="score",
                 model=model,
                 system=system,
-                content=_render(item),
+                content=_render(item, article),
                 schema=OUTPUT_SCHEMA,
                 max_tokens=4000,
                 effort="medium",
@@ -100,6 +118,7 @@ def score_items(
     max_items: int,
     rubric: str,
     topics: str,
+    articles: dict[str, Article] | None = None,
 ) -> list[tuple[Item, Score]]:
     """Score items one per call, so one item's content cannot affect another's score."""
     system = build_system(rubric, topics)
@@ -107,7 +126,8 @@ def score_items(
         logger.event("cap_reached", cap="max_items_scored", dropped=len(items) - max_items)
     scored: list[tuple[Item, Score]] = []
     for item in items[:max_items]:
-        score = score_item(item, llm, model, system, logger)
+        article = (articles or {}).get(item.id)
+        score = score_item(item, llm, model, system, logger, article)
         if score is not None:
             scored.append((item, score))
     return scored

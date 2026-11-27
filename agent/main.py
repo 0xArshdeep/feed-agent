@@ -1,6 +1,6 @@
 """Entry point: one run of the pipeline.
 
-collect -> dedupe -> prefilter -> score -> read primary sources -> brief -> write file
+collect -> dedupe -> prefilter -> fetch articles -> score -> read primary sources -> brief -> write
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 import anthropic
 import httpx
 
+from agent.articles import fetch_articles
 from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
 from agent.config import REPO_ROOT, Settings, load_settings
 from agent.fetch import USER_AGENT, FetchDenied, Fetcher
@@ -96,6 +97,7 @@ def run(
             )
         api_failed = False
         kept: list[Item] = []
+        articles: dict = {}
         scored: list = []
         entries: list[EntryResult] = []
         cleared: list = []
@@ -107,15 +109,25 @@ def run(
                 if keep:
                     kept.append(it)
 
-            # 4. Score
+            # 4. Fetch the linked page for each kept item, then score with its text
+            if len(kept) > limits.max_items_scored:
+                logger.event(
+                    "cap_reached",
+                    cap="max_items_scored",
+                    dropped=len(kept) - limits.max_items_scored,
+                )
+            to_score = kept[: limits.max_items_scored]
+            articles = fetch_articles(to_score, fetcher, logger)
+            logger.event("articles", requested=len(to_score), fetched=len(articles))
             scored = score_items(
-                kept,
+                to_score,
                 llm,
                 settings.models.scoring,
                 logger,
                 limits.max_items_scored,
                 rubric,
                 topics,
+                articles,
             )
             for it, sc in scored:
                 memory.record_score(it, logger.run_id, settings.models.scoring, sc)
@@ -140,7 +152,9 @@ def run(
                 reverse=True,
             )[: settings.brief.max_items]
             for it, sc in cleared:
-                result = write_entry(it, sc, fetcher, llm, settings.models.brief, logger)
+                result = write_entry(
+                    it, sc, fetcher, llm, settings.models.brief, logger, articles.get(it.id)
+                )
                 decision = "brief" if result else "brief_failed"
                 memory.record_decision(it, logger.run_id, "brief", decision)
                 if result:

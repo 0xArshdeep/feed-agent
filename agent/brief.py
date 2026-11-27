@@ -24,15 +24,15 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.fetch import FetchDenied, Fetcher, FetchResult
+from agent.articles import Article, fetch_article, page_text
+from agent.fetch import FetchDenied, Fetcher
 from agent.llm import LLM, response_text, tool_uses
 from agent.log import RunLogger
 from agent.models import Item, Score, normalize_url
-from agent.text import clean_ws, extract_links, html_to_text
+from agent.text import clean_ws
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
 
 PAGE_CHARS = 8000
-MAX_LINKS_OFFERED = 40
 MAX_TURNS = 4
 
 FETCH_TOOL = "fetch_page"
@@ -118,12 +118,6 @@ def clean_field(text: str, limit: int = 800) -> str:
     return clean_ws(text)[:limit]
 
 
-def _page_text(result: FetchResult) -> str:
-    if "html" in result.content_type or result.text.lstrip().startswith("<"):
-        return html_to_text(result.text)[:PAGE_CHARS]
-    return clean_ws(result.text)[:PAGE_CHARS]
-
-
 @dataclass
 class EntryResult:
     item: Item
@@ -139,20 +133,20 @@ def write_entry(
     llm: LLM,
     model: str,
     logger: RunLogger,
+    article: Article | None = None,
 ) -> EntryResult | None:
+    """Write one brief entry. ``article`` is the page fetched before scoring; if it is
+    missing, the item URL is fetched here."""
     meta = {"item_id": item.id}
     fetched: set[str] = {normalize_url(item.url)}
+    if article is None:
+        article = fetch_article(item, fetcher, logger)
     article_text = item.summary
-    links: list[tuple[str, str]] = []
-    try:
-        article = fetcher.get(item.url)
-        if article.status == 200:
-            fetched.add(normalize_url(article.final_url))
-            article_text = _page_text(article) or item.summary
-            links = extract_links(article.text, article.final_url)[:MAX_LINKS_OFFERED]
-            fetcher.allow_links_from(article, [u for u, _ in links])
-    except (FetchDenied, httpx.HTTPError) as exc:
-        logger.event("article_fetch_failed", url=item.url, error=str(exc), **meta)
+    links: tuple[tuple[str, str], ...] = ()
+    if article is not None:
+        fetched.add(normalize_url(article.final_url))
+        article_text = article.text or item.summary
+        links = article.links
 
     link_lines = "\n".join(f"- {u} ({t[:80]})" for u, t in links) or "(none)"
     published = item.published.date().isoformat() if item.published else "unknown"
@@ -276,7 +270,7 @@ def _run_fetch(
     logger.event("tool_result", tool=FETCH_TOOL, url=url, ok=ok, status=result.status, **meta)
     if not ok:
         return f"HTTP {result.status}", False
-    return wrap_untrusted(f"page {result.final_url}", _page_text(result), PAGE_CHARS), True
+    return wrap_untrusted(f"page {result.final_url}", page_text(result), PAGE_CHARS), True
 
 
 # ---- rendering ----

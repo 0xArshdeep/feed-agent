@@ -118,6 +118,15 @@ def test_full_run_writes_brief_and_logs(tmp_path):
     assert kinds[0] == "run_start" and kinds[-1] == "run_end"
     assert kinds.count("score") == 2
     assert "source_seeded" in kinds  # html source seeded on first run
+    # article fetched once before scoring and reused by the brief step
+    fetched = [r["url"] for r in log if r["kind"] == "fetch"]
+    assert fetched.count("https://blog.example.org/mcp-flaw") == 1
+    score_prompts = [
+        c["messages"][0]["content"]
+        for c in client.calls
+        if "Item to score" in str(c["messages"][0])
+    ]
+    assert any("Write-up." in p for p in score_prompts)
     end = log[-1]
     assert end["brief_items"] == 1 and end["new"] == 2 and end["sources_ok"] == 2
     assert end["model_calls"] == len(client.calls)
