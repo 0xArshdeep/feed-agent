@@ -35,7 +35,7 @@ def fetch_article(item: Item, fetcher: Fetcher, logger: RunLogger) -> Article | 
     """Fetch the item URL. Links found on an allowlisted page become one-hop targets
     (a later primary-source fetch may use them)."""
     try:
-        result = fetcher.get(item.url)
+        result = fetcher.get(item.url, purpose="article")
     except (FetchDenied, httpx.HTTPError) as exc:
         logger.event("article_fetch_failed", item_id=item.id, url=item.url, error=str(exc))
         return None

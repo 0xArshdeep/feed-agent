@@ -18,7 +18,7 @@ limits:
   max_items_prefiltered: 150   # items sent to the prefilter model
   max_items_scored: 40         # items sent to the scoring model
   max_fetches: 120             # HTTP requests per run, redirects included
-  max_primary_fetches: 50      # one-hop fetches per run: off-allowlist articles + primary sources
+  max_primary_fetches: 15      # one-hop/primary-host fetches in the brief step (article prefetch is bounded by max_items_scored)
   max_tokens: 400000           # input + output tokens across all model calls
   max_response_bytes: 2000000  # per HTTP response body
   max_redirects: 5

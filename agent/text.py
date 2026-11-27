@@ -39,7 +39,10 @@ def extract_links(html: str, base_url: str) -> list[tuple[str, str]]:
         href = (a.attributes.get("href") or "").strip()
         if not href or href.startswith(("#", "mailto:", "javascript:")):
             continue
-        url = urljoin(base_url, href).split("#", 1)[0]
+        try:
+            url = urljoin(base_url, href).split("#", 1)[0]
+        except ValueError:
+            continue
         if not url.startswith(("http://", "https://")):
             continue
         text = clean_ws(a.text(separator=" "))

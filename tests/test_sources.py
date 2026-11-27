@@ -286,3 +286,8 @@ def test_html_to_text_picks_longest_article_block_over_leading_ad():
 
 def test_html_to_text_falls_back_to_body():
     assert html_to_text("<html><body><p>Plain page</p></body></html>") == "Plain page"
+
+
+def test_extract_links_skips_malformed_hrefs():
+    html = '<a href="http://[oops/">bad</a><a href="/ok">ok</a>'
+    assert extract_links(html, "https://h.test/") == [("https://h.test/ok", "ok")]

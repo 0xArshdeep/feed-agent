@@ -12,13 +12,19 @@ Policy:
   the agent reaches at most one arbitrary host past the allowlist, plus primary hosts.
 - Redirects are followed manually and each hop is re-checked: a redirect may go to an
   allowlisted host, or, for a depth-1 or depth-2 fetch, stay on the same host.
-- Only http(s), no credentials in URLs, no IP-literal or localhost targets.
+- Only http(s), no credentials in URLs, no IP-literal, numeric or localhost hosts, and
+  every hostname must resolve only to public addresses (checked before each request,
+  redirects included). Malformed URLs are denied, never raised.
+- Article fetches before scoring are budgeted separately from primary-source fetches,
+  so prefetching cannot use up the primary-source budget.
 - Every attempt, allowed or denied, is written to the run log.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import re
+import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlsplit
@@ -58,22 +64,41 @@ def normalize_host(host: str) -> str:
 
 
 def host_of(url: str) -> str | None:
-    host = urlsplit(url).hostname
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
     return normalize_host(host) if host else None
+
+
+_NUMERIC_HOST = re.compile(r"^(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+))*$", re.IGNORECASE)
+
+
+def resolve_host(host: str) -> list[str]:
+    """All addresses the host resolves to. Replaced in tests."""
+    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return sorted({info[4][0] for info in infos})
 
 
 def _policy_violation(url: str) -> str | None:
     """Return a reason if the URL is never fetchable, else None."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port  # raises ValueError on a malformed or out-of-range port
+    except ValueError:
+        return "malformed URL"
     if parts.scheme not in ("http", "https"):
         return f"scheme not allowed: {parts.scheme or '(none)'}"
     if parts.username or parts.password:
         return "credentials in URL"
-    host = parts.hostname
     if not host:
         return "no host"
-    if normalize_host(host) == "localhost" or normalize_host(host).endswith(".localhost"):
+    host = normalize_host(host)
+    if host == "localhost" or host.endswith(".localhost"):
         return "localhost target"
+    if _NUMERIC_HOST.match(host):
+        return "numeric host"
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -102,6 +127,7 @@ class Fetcher:
         self._primary_links: set[str] = set()
         self.fetch_count = 0
         self.primary_fetch_count = 0
+        self.article_fetch_count = 0
 
     def allow_links_from(self, parent: FetchResult, links: Iterable[str]) -> int:
         """Register links found in a response. From a depth-0 page any link becomes
@@ -112,7 +138,10 @@ class Fetcher:
             return 0
         added = primary = 0
         for link in links:
-            absolute, _ = urldefrag(urljoin(parent.final_url, link.strip()))
+            try:
+                absolute, _ = urldefrag(urljoin(parent.final_url, link.strip()))
+            except ValueError:
+                continue
             if _policy_violation(absolute) is not None:
                 continue
             if host_of(absolute) in self.primary_hosts:
@@ -159,20 +188,45 @@ class Fetcher:
             return None
         return "redirect to a host outside policy"
 
-    def get(self, url: str) -> FetchResult:
+    def _address_violation(self, url: str) -> str | None:
+        host = host_of(url)
+        if not host:
+            return "no host"
+        try:
+            addresses = resolve_host(host)
+        except (OSError, UnicodeError):
+            return "host did not resolve"
+        for addr in addresses:
+            ip = ipaddress.ip_address(addr.split("%", 1)[0])
+            if not ip.is_global or ip.is_multicast:
+                return f"host resolves to a non-public address ({ip})"
+        return None if addresses else "host did not resolve"
+
+    def get(self, url: str, *, purpose: str = "primary") -> FetchResult:
+        """Fetch a URL under the policy. ``purpose="article"`` marks the pre-scoring
+        article fetch, which is bounded by the scoring cap instead of the primary-source
+        budget."""
         depth = self._depth_for(url)
         if depth >= 1:
-            if self.primary_fetch_count >= self.limits.max_primary_fetches:
-                raise self._deny(url, "max_primary_fetches reached", cap=True)
-            self.primary_fetch_count += 1
+            if purpose == "article":
+                self.article_fetch_count += 1
+            else:
+                if self.primary_fetch_count >= self.limits.max_primary_fetches:
+                    raise self._deny(url, "max_primary_fetches reached", cap=True)
+                self.primary_fetch_count += 1
 
         current = url
         for hop in range(self.limits.max_redirects + 1):
             if self.fetch_count >= self.limits.max_fetches:
                 raise self._deny(current, "max_fetches reached", cap=True)
             self.fetch_count += 1
+            reason = self._address_violation(current)
+            if reason:
+                raise self._deny(current, reason)
             try:
                 status, headers, body = self._request(current)
+            except httpx.InvalidURL as exc:
+                raise self._deny(current, f"invalid URL ({exc})") from exc
             except httpx.HTTPError as exc:
                 self.logger.event(
                     "fetch_error", url=current, requested=url, depth=depth, error=repr(exc)
@@ -189,7 +243,10 @@ class Fetcher:
             )
             location = headers.get("location")
             if 300 <= status < 400 and location:
-                target = urldefrag(urljoin(current, location))[0]
+                try:
+                    target = urldefrag(urljoin(current, location))[0]
+                except ValueError as exc:
+                    raise self._deny(location, "malformed redirect") from exc
                 reason = self._redirect_allowed(url, target, depth)
                 if reason:
                     raise self._deny(target, reason)

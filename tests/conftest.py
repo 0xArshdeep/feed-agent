@@ -9,6 +9,12 @@ from agent.config import DEFAULT_SETTINGS, Limits, load_settings
 from agent.log import RunLogger
 
 
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Tests never touch real DNS: every host resolves to a public documentation address."""
+    monkeypatch.setattr("agent.fetch.resolve_host", lambda host: ["93.184.216.34"])
+
+
 @pytest.fixture
 def limits() -> Limits:
     return load_settings(DEFAULT_SETTINGS).limits.model_copy(

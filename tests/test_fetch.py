@@ -267,3 +267,70 @@ def test_primary_fetches_count_against_cap(limits, logger):
         f.get(u)
     with pytest.raises(FetchCapReached):
         f.get(links[limits.max_primary_fetches])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://2130706433/",
+        "http://0x7f000001/",
+        "http://127.1/",
+        "http://[oops/",
+        "https://example.org:99999/",
+    ],
+)
+def test_numeric_and_malformed_hosts_denied_not_raised(limits, logger, url):
+    f, seen = make_fetcher(limits, logger, {})
+    with pytest.raises(FetchDenied):
+        f.get(url)
+    assert seen == []
+
+
+@pytest.mark.parametrize("addr", ["127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1"])
+def test_host_resolving_to_non_public_address_denied(limits, logger, monkeypatch, addr):
+    monkeypatch.setattr("agent.fetch.resolve_host", lambda host: [addr])
+    f, seen = make_fetcher(limits, logger, {"https://feeds.example.org/rss": httpx.Response(200)})
+    with pytest.raises(FetchDenied, match="non-public"):
+        f.get("https://feeds.example.org/rss")
+    assert seen == []
+
+
+def test_redirect_target_resolution_is_checked(limits, logger, monkeypatch):
+    def resolve(host):
+        return ["10.0.0.1"] if host == "blog.example.org" else ["93.184.216.34"]
+
+    monkeypatch.setattr("agent.fetch.resolve_host", resolve)
+    routes = {
+        "https://feeds.example.org/a": httpx.Response(
+            302, headers={"location": "https://blog.example.org/b"}
+        )
+    }
+    f, seen = make_fetcher(limits, logger, routes)
+    with pytest.raises(FetchDenied, match="non-public"):
+        f.get("https://feeds.example.org/a")
+    assert seen == ["https://feeds.example.org/a"]
+
+
+def test_unresolvable_host_denied(limits, logger, monkeypatch):
+    def fail(host):
+        raise OSError("no such host")
+
+    monkeypatch.setattr("agent.fetch.resolve_host", fail)
+    f, _ = make_fetcher(limits, logger, {})
+    with pytest.raises(FetchDenied, match="did not resolve"):
+        f.get("https://feeds.example.org/rss")
+
+
+def test_malformed_links_skipped_when_registering(limits, logger):
+    f, _ = make_fetcher(limits, logger, {"https://blog.example.org/post": httpx.Response(200)})
+    parent = f.get("https://blog.example.org/post")
+    assert f.allow_links_from(parent, ["http://[oops/", "https://docs.vendor.test/ok"]) == 1
+
+
+def test_article_fetches_do_not_use_primary_budget(limits, logger):
+    links = [f"https://news.other.test/{i}" for i in range(5)]
+    f, _ = make_fetcher(limits, logger, {"https://blog.example.org/post": httpx.Response(200)})
+    f.allow_links_from(f.get("https://blog.example.org/post"), links)
+    for u in links:
+        f.get(u, purpose="article")
+    assert f.primary_fetch_count == 0 and f.article_fetch_count == 5
