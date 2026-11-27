@@ -24,7 +24,7 @@ import yaml
 from selectolax.lexbor import LexborHTMLParser
 
 from agent.config import REPO_ROOT, load_settings
-from agent.fetch import USER_AGENT
+from agent.fetch import USER_AGENT, host_of
 from agent.log import RunLogger
 
 WARN_AFTER = timedelta(days=30)
@@ -165,7 +165,8 @@ def run(candidates_path: Path) -> list[Check]:
             if resp is not None:
                 check.status = resp.status_code
                 check.content_type = resp.headers.get("content-type", "").split(";")[0]
-                if _bare_host(check.final_url) != _bare_host(check.url):
+                # Exact host match, as the agent's fetcher requires.
+                if host_of(check.final_url) != host_of(check.url):
                     check.problems.append("redirects to a different host")
                 if resp.status_code != 200:
                     check.problems.append(f"HTTP {resp.status_code}")

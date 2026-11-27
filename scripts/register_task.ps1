@@ -27,9 +27,18 @@ $logDir = Join-Path $repo "logs"
 $log = Join-Path $logDir "scheduler.log"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
-$command = "Set-Location -LiteralPath '$repo'; " +
-    "'--- ' + (Get-Date -Format o) | Out-File -FilePath '$log' -Append -Encoding utf8; " +
-    "& '$uv' run agent 2>&1 | Out-File -FilePath '$log' -Append -Encoding utf8"
+# Paths go inside single-quoted PowerShell strings in the task command; double any
+# apostrophes so paths like C:\Users\O'Neil\... still parse.
+function ConvertTo-Quoted([string]$s) { "'" + $s.Replace("'", "''") + "'" }
+$qRepo = ConvertTo-Quoted $repo
+$qUv = ConvertTo-Quoted $uv
+$qLog = ConvertTo-Quoted $log
+
+# Exit with the agent's exit code so Task Scheduler's Last Run Result shows failures.
+$command = "Set-Location -LiteralPath $qRepo; " +
+    "'--- ' + (Get-Date -Format o) | Out-File -FilePath $qLog -Append -Encoding utf8; " +
+    "& $qUv run agent 2>&1 | Out-File -FilePath $qLog -Append -Encoding utf8; " +
+    "exit `$LASTEXITCODE"
 
 $action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
