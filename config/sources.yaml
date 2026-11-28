@@ -1,0 +1,131 @@
+# Public sources. Every URL here was checked with a real request by
+# scripts/check_sources.py on the date in `verified`. Re-run that script after editing.
+#
+# kind:      feed (RSS/Atom) | json_kev | json_ghsa | json_hn_algolia | html
+# keywords:  optional; if set, an item is kept only when one keyword appears in its
+#            title or summary (case-insensitive, whole words). Applied before the
+#            model prefilter to keep high-volume sources cheap.
+# link_prefix (html only): path prefix that marks a post link on the listing page.
+#
+# The fetch allowlist is the set of hosts in these URLs.
+
+sources:
+  # Lab and vendor security blogs
+  - id: anthropic_news
+    kind: html
+    url: https://www.anthropic.com/news
+    link_prefix: /news/
+    verified: 2026-11-26
+  - id: openai_news
+    kind: feed
+    url: https://openai.com/news/rss.xml
+    verified: 2026-11-26
+  - id: google_project_zero
+    kind: feed
+    url: https://projectzero.google/feed.xml
+    verified: 2026-11-26
+  - id: google_security_blog
+    kind: feed
+    url: https://blog.google/security/rss/
+    verified: 2026-11-26
+  - id: github_security_lab
+    kind: feed
+    url: https://github.blog/tag/github-security-lab/feed/
+    verified: 2026-11-26
+
+  # Research and practitioner blogs
+  - id: trail_of_bits
+    kind: feed
+    url: https://blog.trailofbits.com/index.xml
+    verified: 2026-11-26
+  - id: wiz_research
+    kind: feed
+    url: https://www.wiz.io/feed/rss.xml
+    verified: 2026-11-26
+  - id: invariant_labs
+    kind: html
+    url: https://invariantlabs.ai/blog
+    link_prefix: /blog/
+    verified: 2026-11-26
+  - id: simon_willison_prompt_injection
+    kind: feed
+    url: https://simonwillison.net/tags/prompt-injection.atom
+    verified: 2026-11-26
+  - id: embrace_the_red
+    kind: feed
+    url: https://embracethered.com/blog/index.xml
+    verified: 2026-11-26
+
+  # Advisories
+  - id: github_advisories
+    kind: json_ghsa
+    url: https://api.github.com/advisories?type=reviewed&per_page=100
+    keywords: [mcp, agent, agents, llm, langchain, secret, secrets, openai, anthropic, prompt]
+    verified: 2026-11-26
+  - id: cisa_kev
+    kind: json_kev
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+    verified: 2026-11-26
+
+  # Papers (keyword filter is in the query)
+  - id: arxiv_cs_cr
+    kind: feed
+    url: >-
+      https://export.arxiv.org/api/query?search_query=cat:cs.CR+AND+(abs:agent+OR+abs:LLM+OR+abs:%22prompt+injection%22+OR+abs:%22tool+use%22)&sortBy=submittedDate&sortOrder=descending&max_results=50
+    verified: 2026-11-26
+
+  # News
+  - id: the_hacker_news
+    kind: feed
+    url: https://feeds.feedburner.com/TheHackersNews
+    verified: 2026-11-26
+  - id: bleepingcomputer
+    kind: feed
+    url: https://www.bleepingcomputer.com/feed/
+    verified: 2026-11-26
+
+  # Hacker News front page, via the Algolia HN API (one request instead of one per story)
+  - id: hacker_news_front_page
+    kind: json_hn_algolia
+    url: https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=50
+    keywords:
+      - ai
+      - llm
+      - llms
+      - agent
+      - agents
+      - agentic
+      - mcp
+      - prompt injection
+      - claude
+      - gpt
+      - openai
+      - anthropic
+      - security
+      - vulnerability
+      - exploit
+      - secrets
+      - credentials
+      - token
+      - tokens
+      - oauth
+    verified: 2026-11-26
+
+# Trusted first-party docs and advisory hosts. A link to one of these hosts found on
+# any fetched page (including an article that was itself one hop out) may be fetched
+# to read the primary source. Pages on these hosts never unlock further links.
+# Bare hostnames only, at most 10. Hosts that serve user-generated content (for example
+# github.com repositories) are deliberately not listed. Each host answered a real
+# request on the date below.
+primary_hosts_verified: 2026-11-27
+primary_hosts:
+  - developers.google.com
+  - workspace.google.com
+  - cloud.google.com
+  - learn.microsoft.com
+  - docs.github.com
+  - nvd.nist.gov
+  - www.cve.org
+  - arxiv.org
+  - platform.claude.com
+  - modelcontextprotocol.io

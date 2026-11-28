@@ -130,20 +130,21 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 1. **Collect** items from the last 36 hours. Normalize to `{id, source, url, title, published, summary}`.
 2. **Dedupe** against SQLite by URL and by a normalized-title hash.
 3. **Prefilter (Haiku):** a cheap yes/no on "is this about AI security, secrets and identity, or building with AI?"
-4. **Score (Sonnet)** each survivor against `rubric.md`, with structured output:
+4. **Fetch the linked article** for each survivor, under the same allowlist and one-hop rules, so scoring sees the page text and not only the feed summary.
+5. **Score (Sonnet)** each survivor against `rubric.md`, with structured output:
    - `topic`: AI security / secrets & identity / building with AI
    - `relevance` 1–5: would a security or platform engineer working with agents care?
    - `substance` 1–5: primary source, real technical detail, not a press-release rewrite
    - `topic_fit` 1–5: inside the specific areas in `topics.local.md`
    - `reason`: one line
-5. **Fetch the primary source** for the top items (docs, advisory or paper, not the news article) and read it.
-6. **Brief:** for each of the top 5 with total ≥ 11:
+6. **Fetch the primary source** for the top items (docs, advisory or paper, not the news article) and read it.
+7. **Brief:** for each of the top 5 with total ≥ 11:
    - What happened, in 2–3 plain sentences
    - Primary source link plus the article link
    - Topic
    - Why it's relevant: one line
    - 2–3 open questions the source leaves unanswered
-7. **Write** to `out/YYYY-MM-DD.md` and log the whole run.
+8. **Write** to `out/YYYY-MM-DD.md` and log the whole run.
 
 ### Rubric wording
 `rubric.md` scores items for the reader: relevance, substance, primary sources and gaps in existing coverage. It doesn't score anything about reach or engagement.
