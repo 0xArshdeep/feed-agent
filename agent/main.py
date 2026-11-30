@@ -233,6 +233,9 @@ def run(
 
 
 def main() -> int:
+    # First output of every run, so a stall before the pipeline starts is visible in
+    # the scheduler log (anything after this line is the agent, not uv).
+    print(f"feed-agent starting {datetime.now(UTC).isoformat(timespec='seconds')}", flush=True)
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY is not set in the environment.", file=sys.stderr)
         return 2

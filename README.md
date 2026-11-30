@@ -47,7 +47,10 @@ powershell -NoProfile -File scripts\register_task.ps1 -At 06:30
 
 The task runs as the current user while logged on, so it uses the user-level
 `ANTHROPIC_API_KEY`; the key is not stored in the task. It starts as soon as possible
-after a missed start, may wake the computer, and appends output to `logs/scheduler.log`.
+after a missed start, may wake the computer, waits briefly for a network connection,
+runs `uv run --frozen agent`, stops after 20 minutes, and appends output (with start,
+end and exit-code lines) to `logs/scheduler.log`. Use `-PrintOnly` to see the command
+without registering it.
 
 ## Fetch policy
 
