@@ -253,3 +253,13 @@ def test_token_cap_mid_scoring_keeps_partial_scores_and_leaves_rest(tmp_path):
     end = log[-1]
     assert end["scored"] == 1 and end["left_for_next_run"] >= 1
     assert path.exists()
+
+
+def test_main_prints_starting_line_before_anything_else(monkeypatch, capsys):
+    from agent.main import main
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert main() == 2
+    out = capsys.readouterr()
+    assert out.out.startswith("feed-agent starting ")
+    assert "ANTHROPIC_API_KEY is not set" in out.err
