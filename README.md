@@ -72,6 +72,10 @@ without registering it.
   (`primary_hosts` in `config/sources.yaml`). A link to one of them found on any fetched
   page may be fetched; pages on these hosts never unlock further links.
 - Redirects are re-checked on every hop. Only http(s); no IP literals or localhost.
+- Every hostname must resolve only to public addresses. The connection is opened to an
+  address vetted at connect time, so a DNS answer that changes after the check cannot
+  point the request at a private, loopback or link-local address. Fetches never use a
+  proxy from the environment.
 - Hard caps per run on fetches, one-hop fetches, response size, items and tokens
   (`config/settings.yaml`). Every allowed or denied URL is logged.
 
