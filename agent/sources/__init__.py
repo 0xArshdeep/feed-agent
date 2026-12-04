@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -76,6 +77,14 @@ def allowed_hosts(sources: list[SourceConfig]) -> set[str]:
     return hosts
 
 
+def is_web_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.netloc)
+
+
 def keyword_match(keywords: tuple[str, ...], *texts: str) -> bool:
     if not keywords:
         return True
@@ -104,6 +113,8 @@ def collect_source(source: SourceConfig, fetcher: Fetcher, since: datetime) -> l
     if result.status != 200:
         raise RuntimeError(f"HTTP {result.status} from {source.id}")
     items = PARSERS[source.kind](result, source, since)
+    # Only http(s) item links: a feed could carry javascript:, data: or file: links.
+    items = [i for i in items if is_web_url(i.url)]
     items = [i for i in items if keyword_match(source.keywords, i.title, i.summary)]
     fetcher.allow_links_from(result, [i.url for i in items])
     return items

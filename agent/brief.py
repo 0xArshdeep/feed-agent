@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -156,9 +156,22 @@ class EntryResult:
 _URL_SAFE = ":/?#[]@!$&'()*+,;=%~-._"
 
 
-def safe_url(url: str) -> str:
-    """Percent-encode anything that could end a markdown autolink or start new markup."""
-    return quote(url, safe=_URL_SAFE)
+def safe_url(url: str) -> str | None:
+    """Percent-encode anything that could end a markdown autolink or start new markup.
+    Returns None for anything that is not an http(s) URL, so it is never rendered as a
+    link."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return None
+    return quote(url.strip(), safe=_URL_SAFE)
+
+
+def _link(url: str) -> str:
+    safe = safe_url(url)
+    return f"<{safe}>" if safe else "(link omitted: not an http(s) URL)"
 
 
 def _norm(url: str) -> str | None:
@@ -369,11 +382,9 @@ class RunStats:
 
 def _primary_line(r: EntryResult) -> str:
     if r.primary_status == "fetched":
-        return f"- **Primary source:** <{safe_url(r.entry.primary_source_url)}>"
+        return f"- **Primary source:** {_link(r.entry.primary_source_url)}"
     if r.primary_status == "article":
-        return (
-            f"- **Primary source:** <{safe_url(r.entry.primary_source_url)}> (the article itself)"
-        )
+        return f"- **Primary source:** {_link(r.entry.primary_source_url)} (the article itself)"
     return "- **Primary source:** not reached (the article below is secondary coverage)"
 
 
@@ -395,7 +406,7 @@ def render_brief(day: date, entries: list[EntryResult], stats: RunStats) -> str:
             f"- **Score:** {s.total}/15 (relevance {s.relevance}, substance {s.substance}, "
             f"topic fit {s.topic_fit})",
             _primary_line(r),
-            f"- **Article:** <{safe_url(r.item.url)}> ({r.item.source})",
+            f"- **Article:** {_link(r.item.url)} ({r.item.source})",
             "",
             clean_field(e.what_happened),
             "",
