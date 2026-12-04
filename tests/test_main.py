@@ -263,3 +263,43 @@ def test_main_prints_starting_line_before_anything_else(monkeypatch, capsys):
     out = capsys.readouterr()
     assert out.out.startswith("feed-agent starting ")
     assert "ANTHROPIC_API_KEY is not set" in out.err
+
+
+def test_secret_never_reaches_log_or_brief(tmp_path):
+    """Even if fetched content and model output carry a registered secret, the run log
+    and the brief contain only the redaction marker."""
+    from agent.log import REDACTED, register_secret
+
+    fake = "not-a-real-" + "credential-" + "y" * 12
+    register_secret(fake)
+    client_http = http_client()
+    leaky_article = f"<html><article>Write-up {fake}. <a href='https://vendor.test/adv'>adv</a>"
+    base = client_http._transport
+
+    def handler(request):
+        if str(request.url) == "https://blog.example.org/mcp-flaw":
+            return httpx.Response(200, text=leaky_article, headers={"content-type": "text/html"})
+        return base.handle_request(request)
+
+    def leaky_responder(kwargs):
+        resp = responder(kwargs)
+        for block in getattr(resp, "content", []):
+            data = getattr(block, "input", None)
+            if isinstance(data, dict) and "what_happened" in data:
+                data["what_happened"] = f"An MCP server leaked {fake} through injection."
+        return resp
+
+    path = run(
+        load_settings(DEFAULT_SETTINGS),
+        SOURCES,
+        FakeClient(responder=leaky_responder),
+        root=tmp_path,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        now=NOW,
+        rubric="rubric",
+        topics="",
+    )
+    brief = path.read_text(encoding="utf-8")
+    log = next((tmp_path / "logs").glob("*.jsonl")).read_text(encoding="utf-8")
+    assert fake not in brief and fake not in log
+    assert REDACTED in brief

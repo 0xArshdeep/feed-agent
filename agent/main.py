@@ -5,8 +5,8 @@ collect -> dedupe -> prefilter -> fetch articles -> score -> read primary source
 
 from __future__ import annotations
 
-import os
 import sys
+import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,8 +18,9 @@ from agent.articles import fetch_articles
 from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
 from agent.config import REPO_ROOT, Settings, load_settings
 from agent.fetch import FetchDenied, Fetcher, make_client
+from agent.host import load_secret, state_root
 from agent.llm import LLM, TokenBudgetExceeded
-from agent.log import RunLogger
+from agent.log import RunLogger, redact, register_secret
 from agent.memory import Memory
 from agent.models import Item
 from agent.prefilter import prefilter
@@ -234,15 +235,25 @@ def main() -> int:
     # First output of every run, so a stall before the pipeline starts is visible in
     # the scheduler log (anything after this line is the agent, not uv).
     print(f"feed-agent starting {datetime.now(UTC).isoformat(timespec='seconds')}", flush=True)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ANTHROPIC_API_KEY is not set in the environment.", file=sys.stderr)
+    api_key = load_secret("anthropic_api_key", "ANTHROPIC_API_KEY")
+    if not api_key:
+        print(
+            "ANTHROPIC_API_KEY is not set (no credential file and no environment variable).",
+            file=sys.stderr,
+        )
         return 2
-    path = run(
-        load_settings(),
-        load_sources(),
-        anthropic.Anthropic(),
-        primary_hosts=load_primary_hosts(),
-    )
+    register_secret(api_key)
+    try:
+        path = run(
+            load_settings(),
+            load_sources(),
+            anthropic.Anthropic(api_key=api_key),
+            root=state_root(),
+            primary_hosts=load_primary_hosts(),
+        )
+    except Exception:
+        print(redact(traceback.format_exc()), file=sys.stderr)
+        return 1
     print(f"Brief written to {path}")
     return 0
 

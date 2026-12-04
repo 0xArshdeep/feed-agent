@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from agent.articles import Article
 from agent.config import REPO_ROOT
+from agent.host import topics_path as host_topics_path
 from agent.llm import LLM, ModelOutputError, TokenBudgetExceeded
 from agent.log import RunLogger
 from agent.models import Item, Score
@@ -31,15 +32,16 @@ OUTPUT_SCHEMA = {
     "additionalProperties": False,
 }
 RUBRIC_PATH = REPO_ROOT / "config" / "rubric.md"
-TOPICS_PATH = REPO_ROOT / "config" / "topics.local.md"
 SUMMARY_CHARS = 2000
 
 
 def load_prompt_inputs(
-    rubric_path: Path = RUBRIC_PATH, topics_path: Path = TOPICS_PATH
+    rubric_path: Path = RUBRIC_PATH, topics_path: Path | None = None
 ) -> tuple[str, str]:
-    """Return (rubric, topic notes). Topic notes are optional and local-only."""
+    """Return (rubric, topic notes). Topic notes are optional and local-only; their
+    path comes from FEED_AGENT_TOPICS when set (see agent.host)."""
     rubric = rubric_path.read_text(encoding="utf-8")
+    topics_path = topics_path or host_topics_path()
     topics = topics_path.read_text(encoding="utf-8") if topics_path.exists() else ""
     return rubric, topics
 
