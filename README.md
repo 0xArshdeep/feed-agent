@@ -9,10 +9,11 @@ reads the primary source for the top items, and writes a local markdown brief.
 **What it doesn't do:** it doesn't draft, schedule or publish posts, and it can't post
 anywhere. It doesn't read email, calendars or any private data.
 
-Status: v1 in progress. See [PLAN.md](PLAN.md) for the design and roadmap.
+Status: v1.0 released. Next is v2: run on an always-on host and email the brief. See
+[PLAN.md](PLAN.md) for the design and roadmap.
 
-Disclosure: the author works at Infisical. v4 tests Infisical's Agent Vault alongside a
-minimal proxy baseline. See PLAN.md §7 and §8.
+Disclosure: the author works at Infisical. v4 tests Infisical's Agent Vault against a
+minimal proxy baseline and the no-broker setup from v2–v3. See PLAN.md §7 and §8.
 
 ## Setup
 
@@ -76,7 +77,7 @@ without registering it.
 
 ## Version log
 
-### v1 (in progress)
+### v1.0
 
 Pipeline: collect (16 public sources) → dedupe (SQLite, URL and title hash) → prefilter
 (Haiku, batched yes/no) → fetch each kept item's page → score (Sonnet, one call per item,
@@ -112,5 +113,8 @@ What didn't, and what changed:
 - **Brief length.** The model wrote longer summaries than asked; the prompt now states the
   same character limits the validator enforces.
 
-Still to do for v1: five consecutive scheduled days, scanner runs on the `v1.0` tag, and
-the go-public checklist in PLAN.md §8.
+Released as `v1.0`: gitleaks, pip-audit and Semgrep were clean on the tag, and the
+go-public checklist in PLAN.md §8 passed. One PLAN.md §6 criterion was not met: five
+consecutive on-time scheduled days. Scheduled runs succeed, but on a personal PC they run
+late whenever the machine is asleep at the scheduled time. That criterion carries over to
+v2, which moves the agent to an always-on host.

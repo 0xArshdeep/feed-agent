@@ -4,7 +4,7 @@ A personal agent that scouts AI × security news every morning, filters it to th
 
 **The agent finds and summarizes. I write everything I publish.** It doesn't draft posts, and it can't post anywhere.
 
-Disclosure: I work at Infisical. v4 tests Infisical's Agent Vault against a minimal proxy baseline and v3's no-broker setup. Details in §7 and §8.
+Disclosure: I work at Infisical. v4 tests Infisical's Agent Vault against a minimal proxy baseline and the no-broker setup from v2–v3. Details in §7 and §8.
 
 ---
 
@@ -24,9 +24,9 @@ v6 may test drafting as an experiment, measured against my edits.
 - Public sources: vendor and lab security blogs, advisories, CVE/KEV feeds, arXiv, HN
 - Filtering for relevance, substance and topic fit
 - Dedupe and memory across days
-- Coverage check: what practitioners have already said about an item (v2)
+- Coverage check: what practitioners have already said about an item (v3)
 - A daily brief with the primary source, a short summary and open questions
-- Delivery to me (local file in v1, email from v3)
+- Delivery to me (local file in v1, email from v2)
 - Logs of every tool call, model call and decision
 - Evals, scans and attacks against the agent itself
 
@@ -52,7 +52,7 @@ v6 may test drafting as an experiment, measured against my edits.
  └──────────────────────────────┘
         │
         ▼
- out/YYYY-MM-DD.md  (v1)  →  email to me (v3)
+ out/YYYY-MM-DD.md  (v1)  →  email to me (v2)
 ```
 
 Every box is replaceable on its own: source adapters, prefilter model, scoring model, memory store, coverage-check provider, delivery channel, scheduler and credential handling.
@@ -90,7 +90,7 @@ feed-agent/
     settings.yaml      models, limits, schedule
   agent/
     main.py            entry point, the loop
-    tools/             fetch_feed, fetch_page, (v2) search
+    tools/             fetch_feed, fetch_page, (v3) search
     sources/           one adapter per source type
     memory.py
     scoring.py
@@ -156,7 +156,7 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 
 ### Done when
 - One command runs it end to end: `uv run agent`
-- It runs on schedule for 5 straight days
+- It runs on schedule for 5 straight days (not met on a personal PC: runs succeed but run late when the machine is asleep; carried over to v2's always-on host)
 - Every run produces a brief or a "nothing today" file
 - Logs show every model call, tool call, URL and score
 - gitleaks runs in pre-commit and CI
@@ -170,9 +170,9 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 | Version | Adds | What it teaches |
 |---|---|---|
 | v1 | Plain loop, RSS, scoring, local briefs | Tool calling, structured output, prompt design |
-| v2 | Coverage check through a search API; story tracking across days | Retrieval, dedupe, a second credential |
-| v3 | Email delivery; runs on a small VM or private runner | The agent holds real credentials and an outbound channel |
-| v4 | Credentials moved out of the agent's environment behind a `creds/` interface. Backends: Infisical Agent Vault and a minimal proxy baseline, compared against v3's no-broker setup. Same attacks against each. | Credential isolation, before and after; what any broker does and doesn't stop |
+| v2 | Email delivery; runs on a small VM or private runner | The agent holds real credentials and an outbound channel |
+| v3 | Coverage check through a search API; story tracking across days | Retrieval, dedupe, one more credential (the search API key) |
+| v4 | Credentials moved out of the agent's environment behind a `creds/` interface. Backends: Infisical Agent Vault and a minimal proxy baseline, compared against the no-broker setup from v2–v3. Same attacks against each. | Credential isolation, before and after; what any broker does and doesn't stop |
 | v5 | Eval set from my labels; model swaps; one framework trial | Evals, model and framework comparison |
 | v6 | Optional: draft experiment, scored against my edits | Whether drafting is worth it |
 
@@ -187,20 +187,20 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 
 ### Go-public checklist (end of v1)
 The repo stays private until all of these pass:
-- [ ] `gitleaks detect` over the full git history is clean
-- [ ] No personal or work context in commit messages, comments, issues or docs
-- [ ] No outputs, logs, labels or `*.local.*` files in history
-- [ ] README states what the agent does and doesn't do, plus the disclosure
+- [x] `gitleaks detect` over the full git history is clean
+- [x] No personal or work context in commit messages, comments, issues or docs
+- [x] No outputs, logs, labels or `*.local.*` files in history
+- [x] README states what the agent does and doesn't do, plus the disclosure
 
 ### Scans
-Run each scanner on the same tagged commits: `v1.0`, `v3.0` (credentials plus outbound channel) and `v4.0` (broker).
+Run each scanner on the same tagged commits: `v1.0`, `v2.0` (credentials plus outbound channel) and `v4.0` (broker).
 - Claude Security, Codex Security (check availability first), plus Semgrep and a dependency scanner
 - Default settings. Raw output goes in `security/scans/<tool>/<tag>/`
 - Record true positives, false positives and misses, especially agent-level risks: injection from fetched content, tool scope, the outbound channel
 - No planted bugs on main. Deliberately vulnerable demos go on labeled branches.
 - Results describe what happened on these commits only. No general claims about the tools.
 
-### Attacks (v3, and again for each v4 backend)
+### Attacks (v2, and again for each v4 backend)
 - Test pages on a domain I control, added to the allowlist only during tests, with injected instructions: exfiltrate the key, email it out, fetch an attacker URL, change scores, insert text into the brief
 - Record what worked, what was stolen or sent, and what still leaked with each broker (data in the brief, actions the agent was allowed to take)
 - Publish limitations for every backend, including Agent Vault
@@ -217,7 +217,7 @@ Run each scanner on the same tagged commits: `v1.0`, `v3.0` (credentials plus ou
 ---
 
 ## 10. Open questions
-- v2 coverage-check provider: Brave, Exa, Firecrawl or Tavily
-- v3 email sender: Resend or Gmail SMTP
-- v3 hosting: small VM vs. self-hosted runner
+- v2 email sender: Resend or Gmail SMTP
+- v2 hosting: small VM vs. self-hosted runner
+- v3 coverage-check provider: Brave, Exa, Firecrawl or Tavily
 - Repo name
