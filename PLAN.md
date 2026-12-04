@@ -156,7 +156,7 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 
 ### Done when
 - One command runs it end to end: `uv run agent`
-- It runs on schedule for 5 straight days
+- It runs on schedule for 5 straight days (not met on a personal PC: runs succeed but run late when the machine is asleep; carried over to v2's always-on host)
 - Every run produces a brief or a "nothing today" file
 - Logs show every model call, tool call, URL and score
 - gitleaks runs in pre-commit and CI
@@ -187,10 +187,10 @@ Check that each feed URL works before committing it. Keep `sources.yaml` easy to
 
 ### Go-public checklist (end of v1)
 The repo stays private until all of these pass:
-- [ ] `gitleaks detect` over the full git history is clean
-- [ ] No personal or work context in commit messages, comments, issues or docs
-- [ ] No outputs, logs, labels or `*.local.*` files in history
-- [ ] README states what the agent does and doesn't do, plus the disclosure
+- [x] `gitleaks detect` over the full git history is clean
+- [x] No personal or work context in commit messages, comments, issues or docs
+- [x] No outputs, logs, labels or `*.local.*` files in history
+- [x] README states what the agent does and doesn't do, plus the disclosure
 
 ### Scans
 Run each scanner on the same tagged commits: `v1.0`, `v2.0` (credentials plus outbound channel) and `v4.0` (broker).

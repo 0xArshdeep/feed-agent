@@ -77,7 +77,7 @@ without registering it.
 
 ## Version log
 
-### v1 (in progress)
+### v1.0
 
 Pipeline: collect (16 public sources) → dedupe (SQLite, URL and title hash) → prefilter
 (Haiku, batched yes/no) → fetch each kept item's page → score (Sonnet, one call per item,
@@ -114,6 +114,7 @@ What didn't, and what changed:
   same character limits the validator enforces.
 
 Released as `v1.0`: gitleaks, pip-audit and Semgrep were clean on the tag, and the
-go-public checklist in PLAN.md §8 passed. Scheduled runs succeed, but on a personal PC they
-run late whenever the machine is asleep at the scheduled time; v2 moves the agent to an
-always-on host.
+go-public checklist in PLAN.md §8 passed. One PLAN.md §6 criterion was not met: five
+consecutive on-time scheduled days. Scheduled runs succeed, but on a personal PC they run
+late whenever the machine is asleep at the scheduled time. That criterion carries over to
+v2, which moves the agent to an always-on host.
