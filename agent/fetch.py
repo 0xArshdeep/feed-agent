@@ -134,8 +134,8 @@ class PinnedBackend(httpcore.NetworkBackend):
         for addr in addresses:
             try:
                 return self._inner.connect_tcp(addr, port, timeout, local_address, socket_options)
-            except httpcore.ConnectError as exc:
-                error = exc
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                error = exc  # try the next vetted address, as socket.create_connection does
         raise error or httpcore.ConnectError("no address to connect to")
 
     def connect_unix_socket(

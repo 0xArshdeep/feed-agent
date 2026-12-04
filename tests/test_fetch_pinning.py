@@ -105,3 +105,66 @@ def test_rebinding_between_check_and_connect_is_denied(monkeypatch, limits, logg
     assert inner.hosts == []
     denied = [r for r in read_log(logger) if r["kind"] == "fetch_denied"]
     assert denied and PINNED_DENY in denied[-1]["reason"]
+
+
+class FakeStream(httpcore.NetworkStream):
+    """A connected socket that records the TLS hostname and answers one HTTP request."""
+
+    def __init__(self, record: dict) -> None:
+        self.record = record
+        self.response = (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok"
+        )
+
+    def read(self, max_bytes, timeout=None):
+        data, self.response = self.response[:max_bytes], self.response[max_bytes:]
+        return data
+
+    def write(self, buffer, timeout=None):
+        self.record.setdefault("sent", b"")
+        self.record["sent"] += buffer
+
+    def close(self):
+        pass
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        self.record["server_hostname"] = server_hostname
+        return self
+
+    def get_extra_info(self, info):
+        return None
+
+
+class ScriptedBackend(RecordingBackend):
+    """Fails or times out on chosen addresses, connects on the others."""
+
+    def __init__(self, failures: dict[str, type[Exception]]) -> None:
+        super().__init__()
+        self.failures = failures
+        self.record: dict = {}
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self.hosts.append(host)
+        if host in self.failures:
+            raise self.failures[host]("scripted failure")
+        return FakeStream(self.record)
+
+
+def test_https_fetch_uses_hostname_for_tls_and_returns_response(limits):
+    inner = ScriptedBackend({})
+    with make_client(limits, backend=inner) as client:
+        resp = client.get("https://example.org/feed")
+    assert resp.status_code == 200 and resp.text == "ok"
+    assert inner.hosts == [PUBLIC]
+    assert inner.record["server_hostname"] == "example.org"
+    assert b"Host: example.org" in inner.record["sent"]
+
+
+@pytest.mark.parametrize("failure", [httpcore.ConnectTimeout, httpcore.ConnectError])
+def test_backend_falls_back_to_next_vetted_address(monkeypatch, limits, failure):
+    second = "93.184.216.35"
+    monkeypatch.setattr("agent.fetch.resolve_host", lambda host: [PUBLIC, second])
+    inner = ScriptedBackend({PUBLIC: failure})
+    with make_client(limits, backend=inner) as client:
+        assert client.get("https://example.org/").status_code == 200
+    assert inner.hosts == [PUBLIC, second]
