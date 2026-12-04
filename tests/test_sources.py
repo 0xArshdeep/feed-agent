@@ -354,3 +354,41 @@ def test_main_only_links_skip_nav_and_find_sources_past_old_cutoff():
     assert [u for u, _ in everything].index("https://research.example/report") >= 40
     main = extract_links(html, "https://news.example.org/a", main_only=True)
     assert main == [("https://research.example/report", "CloudSEK notes")]
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://example.org/a", True),
+        ("HTTP://example.org/a", True),
+        ("javascript:alert(1)", False),
+        ("data:text/html,x", False),
+        ("file:///etc/passwd", False),
+        ("//example.org/a", False),
+        ("http://[oops/", False),
+    ],
+)
+def test_is_web_url(url, ok):
+    from agent.sources import is_web_url
+
+    assert is_web_url(url) is ok
+
+
+def test_collect_source_drops_non_web_item_links(limits, logger):
+    rss = (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>'
+        "<item><title>Good story about agent security</title>"
+        "<link>https://blog.example.org/good</link>"
+        "<pubDate>Wed, 26 Nov 2026 08:00:00 GMT</pubDate></item>"
+        "<item><title>Bad story with a script link</title>"
+        "<link>javascript:alert(1)</link>"
+        "<pubDate>Wed, 26 Nov 2026 08:00:00 GMT</pubDate></item>"
+        "</channel></rss>"
+    )
+    src = SourceConfig(
+        id="blog", kind="feed", url="https://blog.example.org/feed", verified="2026-11-26"
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=rss)))
+    f = Fetcher(allowed_hosts([src]), limits, logger, client=client)
+    items = collect_source(src, f, SINCE)
+    assert [i.url for i in items] == ["https://blog.example.org/good"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 
 import httpx
+import pytest
 
 from agent.brief import (
     BriefEntry,
@@ -422,3 +423,22 @@ def test_pdf_primary_source_is_not_read(limits, logger):
     )
     assert res.primary_status == "not_reached"
     assert client.calls[1]["messages"][-1]["content"][0]["content"].startswith("Not readable")
+
+
+@pytest.mark.parametrize(
+    "url", ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "//evil.test/x", ""]
+)
+def test_safe_url_refuses_non_web_urls(url):
+    from agent.brief import safe_url
+
+    assert safe_url(url) is None
+
+
+def test_non_web_article_url_is_not_rendered_as_link():
+    bad_item = ITEM.model_copy(update={"url": "javascript:alert(1)"})
+    entry = BriefEntry.model_validate(entry_payload(ITEM.url))
+    md = render_brief(
+        date(2026, 11, 26), [EntryResult(bad_item, SCORE, entry, "not_reached")], _stats()
+    )
+    assert "javascript:" not in md
+    assert "(link omitted: not an http(s) URL)" in md
