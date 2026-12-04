@@ -35,6 +35,15 @@ today" note) and appends every model call, tool call, fetched URL and score to
 `logs/YYYY-MM-DD.jsonl`. Memory of seen items lives in `data/memory.db`. All three
 directories are gitignored.
 
+On a server, these environment variables change where things live (all optional):
+
+- `FEED_AGENT_STATE_DIR`: directory for `out/`, `logs/` and `data/` (default: the repo).
+- `FEED_AGENT_TOPICS`: path of the topic notes file (default: `config/topics.local.md`).
+- `CREDENTIALS_DIRECTORY`: set by systemd `LoadCredential=`. If it holds a file named
+  `anthropic_api_key`, the key is read from there instead of the environment.
+
+The key's value is redacted from the run log, the brief and crash output.
+
 Sources are in `config/sources.yaml`; check them after any edit with
 `uv run python scripts/check_sources.py`. Optional personal topic notes go in
 `config/topics.local.md` (gitignored).

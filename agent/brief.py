@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agent.articles import Article, fetch_article, is_textual, page_text
 from agent.fetch import FetchDenied, Fetcher, host_of
 from agent.llm import LLM, response_text, tool_uses
-from agent.log import RunLogger
+from agent.log import RunLogger, redact
 from agent.models import Item, Score, normalize_url
 from agent.text import clean_ws, extract_links
 from agent.untrusted import UNTRUSTED_NOTICE, wrap_untrusted
@@ -436,5 +436,5 @@ def write_brief(out_dir: Path, day: date, markdown: str, run_id: str = "") -> Pa
     path = out_dir / f"{day.isoformat()}.md"
     if path.exists() and run_id:
         path = out_dir / f"{day.isoformat()}.{run_id}.md"
-    path.write_text(markdown, encoding="utf-8", newline="\n")
+    path.write_text(redact(markdown), encoding="utf-8", newline="\n")
     return path
