@@ -6,13 +6,23 @@ from pathlib import Path
 import pytest
 
 from agent.config import DEFAULT_SETTINGS, Limits, load_settings
-from agent.log import RunLogger
+from agent.log import RunLogger, clear_secrets
 
 
 @pytest.fixture(autouse=True)
 def public_dns(monkeypatch):
     """Tests never touch real DNS: every host resolves to a public documentation address."""
     monkeypatch.setattr("agent.fetch.resolve_host", lambda host: ["93.184.216.34"])
+
+
+@pytest.fixture(autouse=True)
+def isolated_host(monkeypatch):
+    """Host settings and registered secrets from the real environment never reach tests."""
+    for var in ("FEED_AGENT_STATE_DIR", "FEED_AGENT_TOPICS", "CREDENTIALS_DIRECTORY"):
+        monkeypatch.delenv(var, raising=False)
+    clear_secrets()
+    yield
+    clear_secrets()
 
 
 @pytest.fixture
