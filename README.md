@@ -52,6 +52,15 @@ runs `uv run --frozen agent`, stops after 20 minutes, and appends output (with s
 end and exit-code lines) to `logs/scheduler.log`. Use `-PrintOnly` to see the command
 without registering it.
 
+## Limitations
+
+- Fetched pages are untrusted input. They are wrapped and labelled as data, and they
+  cannot change config, tool permissions, which hosts can be fetched, or the URLs the
+  brief cites (cited links are always URLs the agent actually fetched).
+- A page can still try to influence its own score or slant the summary text through
+  what it says. Delimiters reduce this; they don't prevent it. Later versions measure
+  how much gets through (PLAN.md §8).
+
 ## Fetch policy
 
 - **Allowlist:** hosts of the URLs in `config/sources.yaml`.

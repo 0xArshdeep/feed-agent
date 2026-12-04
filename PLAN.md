@@ -4,7 +4,7 @@ A personal agent that scouts AI × security news every morning, filters it to th
 
 **The agent finds and summarizes. I write everything I publish.** It doesn't draft posts, and it can't post anywhere.
 
-Disclosure: I work at Infisical. v4 tests Infisical's Agent Vault alongside another credential broker. Details in §7 and §8.
+Disclosure: I work at Infisical. v4 tests Infisical's Agent Vault against a minimal proxy baseline and v3's no-broker setup. Details in §7 and §8.
 
 ---
 
