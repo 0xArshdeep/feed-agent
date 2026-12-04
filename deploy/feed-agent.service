@@ -1,0 +1,54 @@
+# Daily feed-agent run on a Linux host. Installed by deploy/setup.sh.
+# Secrets come from root-owned files via LoadCredential=; nothing secret is in this file.
+[Unit]
+Description=feed-agent daily run
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=feed-agent
+Group=feed-agent
+WorkingDirectory=/opt/feed-agent
+# Non-secret host settings: FEED_AGENT_EMAIL_TO (and optionally FEED_AGENT_EMAIL_FROM).
+EnvironmentFile=/etc/feed-agent/feed-agent.env
+Environment=FEED_AGENT_STATE_DIR=/var/lib/feed-agent
+Environment=FEED_AGENT_TOPICS=/etc/feed-agent/topics.local.md
+Environment=PYTHONDONTWRITEBYTECODE=1
+LoadCredential=anthropic_api_key:/etc/feed-agent/credentials/anthropic_api_key
+LoadCredential=resend_api_key:/etc/feed-agent/credentials/resend_api_key
+# The venv is built at deploy time; nothing is installed or resolved at run time.
+# flock -n: a manual run while the timer's run is active exits instead of overlapping.
+ExecStart=/usr/bin/flock -n /run/feed-agent/run.lock /opt/feed-agent/.venv/bin/agent
+# "$$" is a literal "$" for the shell (systemd expands single "$").
+ExecStopPost=/bin/sh -c 'mkdir -p /var/lib/feed-agent/logs && echo "$$(date -Is) result=$${SERVICE_RESULT} code=$${EXIT_CODE} status=$${EXIT_STATUS}" >> /var/lib/feed-agent/logs/scheduler.log'
+TimeoutStartSec=20min
+StateDirectory=feed-agent
+StateDirectoryMode=0700
+RuntimeDirectory=feed-agent
+UMask=0077
+
+# Network: the fetcher already refuses non-public addresses; this is the OS-level backstop.
+# Allow rules win over deny rules, so only the local DNS stub is reachable on loopback.
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
+IPAddressAllow=127.0.0.53/32
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# Sandboxing
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

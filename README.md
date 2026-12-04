@@ -62,6 +62,11 @@ Sources are in `config/sources.yaml`; check them after any edit with
 `uv run python scripts/check_sources.py`. Optional personal topic notes go in
 `config/topics.local.md` (gitignored).
 
+### Daily schedule (Linux host)
+
+See [deploy/README.md](deploy/README.md): a systemd timer runs the agent at 07:00
+Pacific on a small VM, as an unprivileged user, with keys passed by `LoadCredential=`.
+
 ### Daily schedule (Windows)
 
 ```powershell

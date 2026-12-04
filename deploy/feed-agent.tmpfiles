@@ -1,0 +1,2 @@
+# Delete run logs older than 90 days (systemd-tmpfiles-clean.timer). Briefs and memory are kept.
+e /var/lib/feed-agent/logs - - - 90d
