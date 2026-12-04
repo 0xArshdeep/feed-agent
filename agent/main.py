@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import sys
 import traceback
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,12 @@ import httpx
 from agent.articles import fetch_articles
 from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
 from agent.config import REPO_ROOT, Settings, load_settings
+from agent.deliver import (
+    DeliveryError,
+    deliver_brief,
+    email_config_from_env,
+    send_failure_notice,
+)
 from agent.fetch import USER_AGENT, FetchDenied, Fetcher
 from agent.host import load_secret, state_root
 from agent.llm import LLM, TokenBudgetExceeded
@@ -45,7 +52,11 @@ def run(
     rubric: str | None = None,
     topics: str | None = None,
     primary_hosts: list[str] | None = None,
+    deliver: Callable[[date, str, RunLogger], None] | None = None,
 ) -> Path:
+    """Run the pipeline once and write the brief. If ``deliver`` is given it is called
+    with the brief after it is written; a DeliveryError from it is logged and re-raised
+    after the run is recorded."""
     now = now or datetime.now(UTC)
     limits = settings.limits
     logger = RunLogger(root / settings.paths.logs_dir)
@@ -213,9 +224,19 @@ def run(
         memory.mark_seen(processed, logger.run_id)
         if llm.exhausted:
             logger.event("run_truncated", reason="token cap reached")
+        delivery_error: DeliveryError | None = None
+        email = "off"
+        if deliver is not None:
+            try:
+                deliver(day, path.read_text(encoding="utf-8"), logger)
+                email = "sent"
+            except DeliveryError as exc:
+                delivery_error = exc
+                email = "failed"
         logger.event(
             "run_end",
             out=str(path),
+            email=email,
             api_failed=api_failed,
             marked_seen=len(processed),
             left_for_next_run=len(new) - len(processed),
@@ -226,6 +247,8 @@ def run(
             primary_fetches=fetcher.primary_fetch_count,
             **{k: v for k, v in vars(stats).items() if k not in ("run_id", "tokens")},
         )
+        if delivery_error is not None:
+            raise delivery_error
         return path
     finally:
         memory.close()
@@ -234,9 +257,12 @@ def run(
 
 
 def main() -> int:
+    """Exit codes: 0 ok, 1 run crashed, 2 missing or invalid configuration,
+    3 brief written but not emailed."""
     # First output of every run, so a stall before the pipeline starts is visible in
     # the scheduler log (anything after this line is the agent, not uv).
-    print(f"feed-agent starting {datetime.now(UTC).isoformat(timespec='seconds')}", flush=True)
+    started = datetime.now(UTC).isoformat(timespec="seconds")
+    print(f"feed-agent starting {started}", flush=True)
     api_key = load_secret("anthropic_api_key", "ANTHROPIC_API_KEY")
     if not api_key:
         print(
@@ -246,15 +272,35 @@ def main() -> int:
         return 2
     register_secret(api_key)
     try:
+        email = email_config_from_env()
+    except DeliveryError as exc:
+        print(f"Email configuration error: {exc}", file=sys.stderr)
+        return 2
+    deliver = None
+    if email is not None:
+
+        def deliver(day: date, text: str, logger: RunLogger) -> None:
+            deliver_brief(email, day, text, logger)
+
+    try:
         path = run(
             load_settings(),
             load_sources(),
             anthropic.Anthropic(api_key=api_key),
             root=state_root(),
             primary_hosts=load_primary_hosts(),
+            deliver=deliver,
         )
+    except DeliveryError as exc:
+        print(f"Brief written but not emailed: {exc}", file=sys.stderr)
+        return 3
     except Exception:
         print(redact(traceback.format_exc()), file=sys.stderr)
+        if email is not None:
+            try:
+                send_failure_notice(email, started)
+            except Exception as exc:  # best effort only
+                print(redact(f"Failure notice not sent: {exc!r}"), file=sys.stderr)
         return 1
     print(f"Brief written to {path}")
     return 0

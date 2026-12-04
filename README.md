@@ -44,6 +44,20 @@ On a server, these environment variables change where things live (all optional)
 
 The key's value is redacted from the run log, the brief and crash output.
 
+Email delivery is off unless `FEED_AGENT_EMAIL_TO` is set. Then each run emails the brief,
+as plain text, to that one address through the Resend API:
+
+- `FEED_AGENT_EMAIL_TO`: the only recipient. It comes from the host, never from fetched
+  content or model output; there is no CC, BCC, HTML or attachment.
+- `FEED_AGENT_EMAIL_FROM`: sender (default: Resend's test sender, which only delivers to
+  the Resend account's own address).
+- Resend key: `$CREDENTIALS_DIRECTORY/resend_api_key` or `RESEND_API_KEY`. Use a key
+  with sending access only.
+
+The brief file is written first. Exit codes: 0 ok, 1 run crashed (a fixed-text failure
+notice is emailed when email is on), 2 missing or invalid configuration, 3 brief written
+but not emailed.
+
 Sources are in `config/sources.yaml`; check them after any edit with
 `uv run python scripts/check_sources.py`. Optional personal topic notes go in
 `config/topics.local.md` (gitignored).

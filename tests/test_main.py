@@ -303,3 +303,49 @@ def test_secret_never_reaches_log_or_brief(tmp_path):
     log = next((tmp_path / "logs").glob("*.jsonl")).read_text(encoding="utf-8")
     assert fake not in brief and fake not in log
     assert REDACTED in brief
+
+
+def test_run_delivers_written_brief_and_records_failure(tmp_path):
+    from agent.deliver import DeliveryError
+
+    delivered: list[tuple] = []
+
+    def ok(day, text, logger):
+        delivered.append((day, text))
+
+    path = run(
+        load_settings(DEFAULT_SETTINGS),
+        SOURCES,
+        FakeClient(responder=responder),
+        root=tmp_path,
+        http_client=http_client(),
+        now=NOW,
+        rubric="r",
+        topics="",
+        deliver=ok,
+    )
+    assert delivered == [(NOW.date(), path.read_text(encoding="utf-8"))]
+
+    def fail(day, text, logger):
+        raise DeliveryError("email not sent: HTTP 500")
+
+    import pytest
+
+    with pytest.raises(DeliveryError):
+        run(
+            load_settings(DEFAULT_SETTINGS),
+            SOURCES,
+            FakeClient(responder=responder),
+            root=tmp_path,
+            http_client=http_client(),
+            now=NOW,
+            rubric="r",
+            topics="",
+            deliver=fail,
+        )
+    log = [
+        json.loads(x) for x in next((tmp_path / "logs").glob("*.jsonl")).read_text().splitlines()
+    ]
+    ends = [r for r in log if r["kind"] == "run_end"]
+    assert [r["email"] for r in ends] == ["sent", "failed"]
+    assert len(list((tmp_path / "out").glob("*.md"))) == 2  # brief kept despite failure
