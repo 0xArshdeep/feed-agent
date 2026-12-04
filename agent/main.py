@@ -17,7 +17,7 @@ import httpx
 from agent.articles import fetch_articles
 from agent.brief import EntryResult, RunStats, render_brief, write_brief, write_entry
 from agent.config import REPO_ROOT, Settings, load_settings
-from agent.fetch import USER_AGENT, FetchDenied, Fetcher
+from agent.fetch import FetchDenied, Fetcher, make_client
 from agent.host import load_secret, state_root
 from agent.llm import LLM, TokenBudgetExceeded
 from agent.log import RunLogger, redact, register_secret
@@ -55,9 +55,7 @@ def run(
         models=settings.models.model_dump(),
         limits=limits.model_dump(),
     )
-    http = http_client or httpx.Client(
-        timeout=limits.request_timeout_seconds, headers={"User-Agent": USER_AGENT}
-    )
+    http = http_client or make_client(limits)
     fetcher = Fetcher(
         allowed_hosts(sources), limits, logger, client=http, primary_hosts=primary_hosts or ()
     )

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [[package]]
@@ -77,6 +77,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "feedparser" },
+    { name = "httpcore" },
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -93,6 +94,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.14.0" },
     { name = "feedparser", specifier = ">=6.0.14" },
+    { name = "httpcore", specifier = ">=1.0.9" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pyyaml", specifier = ">=6.0.4" },

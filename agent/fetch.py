@@ -15,6 +15,11 @@ Policy:
 - Only http(s), no credentials in URLs, no IP-literal, numeric or localhost hosts, and
   every hostname must resolve only to public addresses (checked before each request,
   redirects included). Malformed URLs are denied, never raised.
+- The connection itself goes to an address that passed that check: the default client's
+  transport resolves the host once at connect time, rejects it if any address is not
+  public, and connects to a vetted IP (TLS still verifies the hostname). A DNS answer
+  that changes between the check and the connection cannot redirect the request to a
+  private, loopback or link-local address.
 - Article fetches before scoring are budgeted separately from primary-source fetches,
   so prefetching cannot use up the primary-source budget.
 - Every attempt, allowed or denied, is written to the run log.
@@ -29,6 +34,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlsplit
 
+import httpcore
 import httpx
 
 from agent.config import Limits
@@ -80,6 +86,92 @@ def resolve_host(host: str) -> list[str]:
     return sorted({info[4][0] for info in infos})
 
 
+def address_violation(host: str) -> tuple[list[str], str | None]:
+    """Resolve ``host`` once. Return (addresses, None) if every address is public, else
+    ([], reason)."""
+    try:
+        addresses = resolve_host(host)
+    except (OSError, UnicodeError):
+        return [], "host did not resolve"
+    if not addresses:
+        return [], "host did not resolve"
+    for addr in addresses:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped  # judge ::ffff:a.b.c.d by the IPv4 address it reaches
+        if not ip.is_global or ip.is_multicast:
+            return [], f"host resolves to a non-public address ({ip})"
+    return addresses, None
+
+
+PINNED_DENY = "connect-time address check failed"
+
+
+class PinnedBackend(httpcore.NetworkBackend):
+    """Network backend that connects only to addresses vetted at connect time.
+
+    httpcore passes the URL's hostname to ``connect_tcp``; this backend resolves it
+    once, refuses if any address is non-public, and opens the socket to a vetted IP.
+    TLS (SNI and certificate checks) still uses the hostname, which httpcore passes to
+    ``start_tls`` separately.
+    """
+
+    def __init__(self, inner: httpcore.NetworkBackend | None = None) -> None:
+        self._inner = inner or httpcore.SyncBackend()
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        addresses, reason = address_violation(normalize_host(host))
+        if reason:
+            raise httpcore.ConnectError(f"{PINNED_DENY}: {reason}")
+        error: Exception | None = None
+        for addr in addresses:
+            try:
+                return self._inner.connect_tcp(addr, port, timeout, local_address, socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                error = exc  # try the next vetted address, as socket.create_connection does
+        raise error or httpcore.ConnectError("no address to connect to")
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        raise httpcore.ConnectError("unix sockets are not allowed")
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+class PinnedTransport(httpx.HTTPTransport):
+    """httpx transport whose connection pool uses ``PinnedBackend``. Never uses a proxy:
+    a proxy would make the connect-time check apply to the proxy, not the target."""
+
+    def __init__(self, backend: httpcore.NetworkBackend | None = None) -> None:
+        super().__init__(trust_env=False)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=httpx.create_ssl_context(trust_env=False),
+            network_backend=PinnedBackend(backend),
+        )
+
+
+def make_client(limits: Limits, backend: httpcore.NetworkBackend | None = None) -> httpx.Client:
+    """The HTTP client used for all fetches in a real run."""
+    return httpx.Client(
+        transport=PinnedTransport(backend),
+        timeout=limits.request_timeout_seconds,
+        headers={"User-Agent": USER_AGENT},
+        trust_env=False,
+    )
+
+
 def _policy_violation(url: str) -> str | None:
     """Return a reason if the URL is never fetchable, else None."""
     try:
@@ -119,10 +211,7 @@ class Fetcher:
         self.primary_hosts = frozenset(normalize_host(h) for h in primary_hosts)
         self.limits = limits
         self.logger = logger
-        self.client = client or httpx.Client(
-            timeout=limits.request_timeout_seconds,
-            headers={"User-Agent": USER_AGENT},
-        )
+        self.client = client or make_client(limits)
         self._one_hop: set[str] = set()
         self._primary_links: set[str] = set()
         self.fetch_count = 0
@@ -192,15 +281,7 @@ class Fetcher:
         host = host_of(url)
         if not host:
             return "no host"
-        try:
-            addresses = resolve_host(host)
-        except (OSError, UnicodeError):
-            return "host did not resolve"
-        for addr in addresses:
-            ip = ipaddress.ip_address(addr.split("%", 1)[0])
-            if not ip.is_global or ip.is_multicast:
-                return f"host resolves to a non-public address ({ip})"
-        return None if addresses else "host did not resolve"
+        return address_violation(host)[1]
 
     def get(self, url: str, *, purpose: str = "primary") -> FetchResult:
         """Fetch a URL under the policy. ``purpose="article"`` marks the pre-scoring
@@ -227,6 +308,13 @@ class Fetcher:
                 status, headers, body = self._request(current)
             except httpx.InvalidURL as exc:
                 raise self._deny(current, f"invalid URL ({exc})") from exc
+            except httpx.ConnectError as exc:
+                if PINNED_DENY in str(exc):
+                    raise self._deny(current, str(exc)) from exc
+                self.logger.event(
+                    "fetch_error", url=current, requested=url, depth=depth, error=repr(exc)
+                )
+                raise
             except httpx.HTTPError as exc:
                 self.logger.event(
                     "fetch_error", url=current, requested=url, depth=depth, error=repr(exc)
