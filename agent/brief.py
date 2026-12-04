@@ -340,7 +340,7 @@ def _run_fetch(
     # enforces depth); other links are not registered from tool-fetched pages.
     primary = [
         u
-        for u, _ in extract_links(result.text, result.final_url)
+        for u, _ in extract_links(result.text, result.final_url, main_only=True)
         if host_of(u) in fetcher.primary_hosts
     ][:20]
     if primary and fetcher.allow_links_from(result, primary):

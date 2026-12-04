@@ -6,6 +6,8 @@
 #            title or summary (case-insensitive, whole words). Applied before the
 #            model prefilter to keep high-volume sources cheap.
 # link_prefix (html only): path prefix that marks a post link on the listing page.
+# extra_hosts: hosts the source's articles live on when the feed is served elsewhere
+#            (e.g. through a feed proxy). They are allowlisted like the feed host.
 #
 # The fetch allowlist is the set of hosts in these URLs.
 
@@ -78,6 +80,7 @@ sources:
   - id: the_hacker_news
     kind: feed
     url: https://feeds.feedburner.com/TheHackersNews
+    extra_hosts: [thehackernews.com]  # article pages; verified 2026-11-30
     verified: 2026-11-26
   - id: bleepingcomputer
     kind: feed

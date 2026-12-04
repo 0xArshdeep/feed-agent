@@ -291,3 +291,66 @@ def test_html_to_text_falls_back_to_body():
 def test_extract_links_skips_malformed_hrefs():
     html = '<a href="http://[oops/">bad</a><a href="/ok">ok</a>'
     assert extract_links(html, "https://h.test/") == [("https://h.test/ok", "ok")]
+
+
+def test_extra_hosts_are_allowlisted_and_validated():
+    src = SourceConfig(
+        id="thn",
+        kind="feed",
+        url="https://feeds.example-proxy.org/x",
+        verified="2026-11-30",
+        extra_hosts=("News.Example.org",),
+    )
+    assert allowed_hosts([src]) == {"feeds.example-proxy.org", "news.example.org"}
+    with pytest.raises(ValueError):
+        SourceConfig(
+            id="bad",
+            kind="feed",
+            url="https://a.example.org/",
+            verified="2026-11-30",
+            extra_hosts=("https://news.example.org/path",),
+        )
+
+
+def test_repo_thn_article_host_is_allowlisted():
+    hosts = allowed_hosts(load_sources(DEFAULT_SOURCES))
+    assert "thehackernews.com" in hosts
+
+
+def test_article_from_extra_host_is_depth0_so_its_links_are_one_hop(limits, logger):
+    src = SourceConfig(
+        id="thn",
+        kind="feed",
+        url="https://feeds.example-proxy.org/x",
+        verified="2026-11-30",
+        extra_hosts=("news.example.org",),
+    )
+    page = '<article><p>Story.</p><a href="https://vendor.test/research">research</a></article>'
+    routes = {
+        "https://news.example.org/story": httpx.Response(
+            200, text=page, headers={"content-type": "text/html"}
+        ),
+    }
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda r: routes.get(str(r.url), httpx.Response(200)))
+    )
+    f = Fetcher(allowed_hosts([src]), limits, logger, client=client)
+    article = f.get("https://news.example.org/story")
+    assert article.depth == 0
+    f.allow_links_from(article, ["https://vendor.test/research"])
+    assert f.get("https://vendor.test/research").depth == 1
+
+
+def test_main_only_links_skip_nav_and_find_sources_past_old_cutoff():
+    nav = "".join(f'<a href="/section/{i}">s{i}</a>' for i in range(45))
+    social = '<a href="https://social.example/acct">follow</a>'
+    body = (
+        "<article><p>The campaign was documented by researchers.</p>"
+        '<a href="https://research.example/report">CloudSEK notes</a></article>'
+    )
+    sidebar = "<aside><a href='https://ads.example/x'>ad</a></aside>"
+    html = f"<html><body><header>{nav}{social}</header>{body}{sidebar}</body></html>"
+    everything = extract_links(html, "https://news.example.org/a")
+    assert [u for u, _ in everything].index("https://research.example/report") >= 40
+    main = extract_links(html, "https://news.example.org/a", main_only=True)
+    assert main == [("https://research.example/report", "CloudSEK notes")]

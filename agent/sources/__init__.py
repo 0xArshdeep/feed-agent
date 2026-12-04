@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agent.config import REPO_ROOT
 from agent.fetch import Fetcher, FetchResult, host_of
@@ -17,6 +17,8 @@ from agent.models import Item
 from agent.sources import feed, html_listing, json_api
 
 DEFAULT_SOURCES = REPO_ROOT / "config" / "sources.yaml"
+
+_HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 Kind = Literal["feed", "json_kev", "json_ghsa", "json_hn_algolia", "html"]
 
@@ -30,9 +32,20 @@ class SourceConfig(BaseModel):
     verified: date
     keywords: tuple[str, ...] = ()
     link_prefix: str | None = None
+    # Hosts this source's items live on when they differ from the feed host (e.g. a
+    # feed served from a feed proxy). Treated as allowlisted, like the feed host.
+    extra_hosts: tuple[str, ...] = ()
+
+    @field_validator("extra_hosts")
+    @classmethod
+    def _bare_hostnames(cls, hosts: tuple[str, ...]) -> tuple[str, ...]:
+        cleaned = tuple(h.strip().lower() for h in hosts)
+        bad = [h for h in cleaned if not _HOST.match(h)]
+        if bad:
+            raise ValueError(f"extra_hosts must be bare hostnames: {bad}")
+        return cleaned
 
 
-_HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 MAX_PRIMARY_HOSTS = 10
 
 
@@ -58,7 +71,9 @@ def load_sources(path: Path = DEFAULT_SOURCES) -> list[SourceConfig]:
 
 
 def allowed_hosts(sources: list[SourceConfig]) -> set[str]:
-    return {h for s in sources if (h := host_of(s.url))}
+    hosts = {h for s in sources if (h := host_of(s.url))}
+    hosts.update(h for s in sources for h in s.extra_hosts)
+    return hosts
 
 
 def keyword_match(keywords: tuple[str, ...], *texts: str) -> bool:

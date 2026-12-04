@@ -68,7 +68,7 @@ def fetch_article(item: Item, fetcher: Fetcher, logger: RunLogger) -> Article | 
     text = page_text(result)
     links: list[tuple[str, str]] = []
     if "html" in result.content_type or result.text.lstrip().startswith("<"):
-        links = extract_links(result.text, result.final_url)[:MAX_LINKS]
+        links = extract_links(result.text, result.final_url, main_only=True)[:MAX_LINKS]
         fetcher.allow_links_from(result, [u for u, _ in links])
     logger.event(
         "article_fetched", item_id=item.id, url=item.url, chars=len(text), links=len(links)
