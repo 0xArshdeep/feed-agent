@@ -92,7 +92,7 @@ def test_main_uses_credential_file_and_state_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("FEED_AGENT_STATE_DIR", str(tmp_path / "state"))
     seen = {}
 
-    def fake_run(settings, sources, client, *, root, primary_hosts):
+    def fake_run(settings, sources, client, *, root, primary_hosts, deliver=None):
         seen["key"] = client.api_key
         seen["root"] = root
         return root / "out" / "brief.md"

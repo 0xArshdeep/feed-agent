@@ -18,7 +18,14 @@ def public_dns(monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_host(monkeypatch):
     """Host settings and registered secrets from the real environment never reach tests."""
-    for var in ("FEED_AGENT_STATE_DIR", "FEED_AGENT_TOPICS", "CREDENTIALS_DIRECTORY"):
+    for var in (
+        "FEED_AGENT_STATE_DIR",
+        "FEED_AGENT_TOPICS",
+        "CREDENTIALS_DIRECTORY",
+        "FEED_AGENT_EMAIL_TO",
+        "FEED_AGENT_EMAIL_FROM",
+        "RESEND_API_KEY",
+    ):
         monkeypatch.delenv(var, raising=False)
     clear_secrets()
     yield
