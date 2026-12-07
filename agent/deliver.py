@@ -58,7 +58,10 @@ def email_config_from_env() -> EmailConfig | None:
     sender = os.environ.get("FEED_AGENT_EMAIL_FROM", "").strip() or DEFAULT_SENDER
     if not _SENDER.match(sender):
         raise ConfigError("FEED_AGENT_EMAIL_FROM is not a valid sender")
-    api_key = load_secret("resend_api_key", "RESEND_API_KEY")
+    try:
+        api_key = load_secret("resend_api_key", "RESEND_API_KEY")
+    except (OSError, ValueError) as exc:  # unreadable, oversized or non-UTF-8 file
+        raise ConfigError("could not read the Resend API key credential file") from exc
     if not api_key:
         raise ConfigError("email is enabled but no Resend API key is set")
     register_secret(api_key)

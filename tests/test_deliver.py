@@ -147,3 +147,40 @@ def test_main_exit_codes_for_delivery(monkeypatch):
 
     monkeypatch.setenv("FEED_AGENT_EMAIL_TO", "two@example.com, three@example.com")
     assert main_mod.main() == 2
+
+
+@pytest.mark.parametrize("content", [b"x" * 5000, b"\xff\xfe not utf-8"])
+def test_unreadable_resend_credential_is_a_config_error(monkeypatch, tmp_path, content):
+    (tmp_path / "resend_api_key").write_bytes(content)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("FEED_AGENT_EMAIL_TO", "reader@example.com")
+    with pytest.raises(ConfigError, match="could not read"):
+        email_config_from_env()
+
+
+def test_unreadable_anthropic_credential_exits_2(monkeypatch, tmp_path, capsys):
+    import agent.main as main_mod
+
+    (tmp_path / "anthropic_api_key").write_bytes(b"\xff\xfe")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    assert main_mod.main() == 2
+    assert "Could not read the Anthropic API key" in capsys.readouterr().err
+
+
+def test_network_error_retry_keeps_idempotency_key_and_body():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("timed out after the request was sent", request=request)
+        return httpx.Response(200, json={"id": "msg_2"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    waits: list[float] = []
+    msg = send_email(
+        CONFIG, "s", "body", idempotency_key="brief-r1", client=client, sleep=waits.append
+    )
+    assert msg == "msg_2" and len(seen) == 2 and waits == [2.0]
+    assert {r.headers["idempotency-key"] for r in seen} == {"brief-r1"}
+    assert seen[0].content == seen[1].content

@@ -263,7 +263,11 @@ def main() -> int:
     # the scheduler log (anything after this line is the agent, not uv).
     started = datetime.now(UTC).isoformat(timespec="seconds")
     print(f"feed-agent starting {started}", flush=True)
-    api_key = load_secret("anthropic_api_key", "ANTHROPIC_API_KEY")
+    try:
+        api_key = load_secret("anthropic_api_key", "ANTHROPIC_API_KEY")
+    except (OSError, ValueError):  # unreadable, oversized or non-UTF-8 file
+        print("Could not read the Anthropic API key credential file.", file=sys.stderr)
+        return 2
     if not api_key:
         print(
             "ANTHROPIC_API_KEY is not set (no credential file and no environment variable).",
