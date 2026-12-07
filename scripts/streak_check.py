@@ -65,17 +65,31 @@ def evaluate(
         if not on_time:
             result.append(Day(day, False, "no run started on time"))
             continue
-        run = on_time[0]
-        started = run.start.astimezone(tz).strftime("%H:%M:%S")
-        if run.end is None:
-            result.append(Day(day, False, f"started {started}, no run_end"))
-        elif run.end.get("api_failed"):
-            result.append(Day(day, False, f"started {started}, model API failed"))
-        elif require_email and run.end.get("email") != "sent":
-            result.append(Day(day, False, f"started {started}, email {run.end.get('email')}"))
+        failures = []
+        for run in on_time:
+            started = run.start.astimezone(tz).strftime("%H:%M:%S")
+            if run.end is None:
+                failures.append(f"started {started}, no run_end")
+            elif run.end.get("api_failed"):
+                failures.append(f"started {started}, model API failed")
+            elif require_email and run.end.get("email") != "sent":
+                failures.append(f"started {started}, email {run.end.get('email')}")
+            else:
+                items = run.end.get("brief_items")
+                result.append(Day(day, True, f"started {started}, {items} items"))
+                break
         else:
-            result.append(Day(day, True, f"started {started}, {run.end.get('brief_items')} items"))
+            result.append(Day(day, False, "; ".join(failures)))
     return result
+
+
+def last_complete_day(
+    now: datetime, at: time = time(7, 0), window: timedelta = timedelta(minutes=10)
+) -> date:
+    """Today once today's run window has closed, else yesterday, so a check made
+    before the run is due doesn't count today as a failure."""
+    closes = datetime.combine(now.date(), at, tzinfo=now.tzinfo) + window
+    return now.date() if now >= closes else now.date() - timedelta(days=1)
 
 
 def streak(results: list[Day]) -> int:
@@ -97,9 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     tz = ZoneInfo(args.tz)
     runs = load_runs(Path(args.state_dir) / "logs")
-    results = evaluate(
-        runs, datetime.now(tz).date(), args.days, tz, require_email=not args.no_email
-    )
+    now = datetime.now(tz)
+    results = evaluate(runs, last_complete_day(now), args.days, tz, require_email=not args.no_email)
     for d in results:
         print(f"{d.day}  {'PASS' if d.ok else 'FAIL'}  {d.detail}")
     n = streak(results)

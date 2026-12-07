@@ -64,6 +64,7 @@ and private address ranges at the OS level, in addition to the fetcher's own che
 ## Run and check
 
 ```sh
+systemctl start feed-agent.timer            # activate the daily schedule
 systemctl start feed-agent.service          # one run now (blocks until it finishes)
 systemctl list-timers feed-agent.timer      # next scheduled run
 journalctl -u feed-agent.service -n 50      # output of the last runs
@@ -81,4 +82,5 @@ not emailed. Run logs older than 90 days are deleted by `systemd-tmpfiles`.
 ssh root@HOST sh /opt/feed-agent/deploy/setup.sh v2.1
 ```
 
-Only release tags are deployed; the host never tracks `main`.
+The script stops the timer, waits for any run in progress, swaps the code and venv, and
+restarts the timer. Only release tags are deployed; the host never tracks `main`.

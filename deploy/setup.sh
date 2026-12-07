@@ -45,6 +45,22 @@ if ! /usr/local/bin/uv --version 2>/dev/null | grep -q "uv $UV_VERSION"; then
   rm -rf "$tmp"
 fi
 
+echo "== pause the schedule while files change"
+timer_was_active=0
+if systemctl is-active --quiet feed-agent.timer; then
+  timer_was_active=1
+  systemctl stop feed-agent.timer
+fi
+restore_timer() {
+  if [ "$timer_was_active" -eq 1 ]; then systemctl start feed-agent.timer; fi
+}
+trap restore_timer EXIT
+# A oneshot run shows as "activating" until it exits; wait for any run in progress.
+while :; do
+  state=$(systemctl show -p ActiveState --value feed-agent.service 2>/dev/null || true)
+  case "$state" in activating|active|deactivating|reloading) sleep 10 ;; *) break ;; esac
+done
+
 echo "== code at $TAG (root-owned, read-only to the service)"
 if [ ! -d "$APP/.git" ]; then
   git clone --quiet "$REPO_URL" "$APP"
@@ -75,6 +91,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/feed-agent.conf 2>/dev/null || true
 systemctl enable feed-agent.timer >/dev/null
 
 echo
+if [ "$timer_was_active" -eq 1 ]; then echo "Timer was active and is restarted on exit."; fi
 echo "Installed $TAG. Before the first run, fill in (see deploy/README.md):"
 echo "  $CONF/credentials/anthropic_api_key, $CONF/credentials/resend_api_key"
 echo "  $CONF/feed-agent.env (FEED_AGENT_EMAIL_TO), $CONF/topics.local.md (optional)"

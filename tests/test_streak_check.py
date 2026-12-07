@@ -69,3 +69,29 @@ def test_five_day_streak_and_dst_aware_schedule(tmp_path):
     results = streak_check.evaluate(streak_check.load_runs(tmp_path), date(2026, 11, 2), 5, TZ)
     assert all(r.ok for r in results) and streak_check.streak(results) == 5
     assert streak_check.main(["--state-dir", str(tmp_path.parent), "--days", "1"]) == 1
+
+
+def test_retry_within_window_passes_the_day(tmp_path):
+    write_log(
+        tmp_path,
+        [
+            ("a", "2026-12-08T15:00:05+00:00", {"email": "failed"}),
+            ("b", "2026-12-08T15:05:00+00:00", {"email": "sent", "brief_items": 2}),
+        ],
+    )
+    (day,) = streak_check.evaluate(streak_check.load_runs(tmp_path), date(2026, 12, 8), 1, TZ)
+    assert day.ok and "07:05:00" in day.detail
+
+
+def test_check_before_run_window_ends_at_yesterday():
+    from datetime import datetime
+
+    assert streak_check.last_complete_day(datetime(2026, 12, 8, 6, 0, tzinfo=TZ)) == date(
+        2026, 12, 7
+    )
+    assert streak_check.last_complete_day(datetime(2026, 12, 8, 7, 5, tzinfo=TZ)) == date(
+        2026, 12, 7
+    )
+    assert streak_check.last_complete_day(datetime(2026, 12, 8, 7, 10, tzinfo=TZ)) == date(
+        2026, 12, 8
+    )
