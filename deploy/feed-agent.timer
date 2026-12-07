@@ -1,0 +1,11 @@
+[Unit]
+Description=feed-agent daily run at 07:00 Pacific
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 America/Los_Angeles
+# Run at boot if the host was down at 07:00.
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
